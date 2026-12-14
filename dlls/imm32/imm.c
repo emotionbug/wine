@@ -927,6 +927,7 @@ static struct imc *create_input_context( HIMC default_imc )
 
     if (!(new_context = calloc( 1, sizeof(*new_context) ))) return NULL;
     input_context_init( &new_context->IMC );
+    new_context->vkey = VK_PROCESSKEY;
 
     if (!default_imc)
         new_context->handle = NtUserCreateInputContext((UINT_PTR)new_context);
@@ -3143,6 +3144,7 @@ BOOL WINAPI ImmTranslateMessage( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     struct imc *data;
     struct ime *ime;
     BYTE state[256];
+    BOOL builtin;
     WCHAR chr;
 
     TRACE( "hwnd %p, msg %#x, wparam %#Ix, lparam %#Ix\n", hwnd, msg, wparam, lparam );
@@ -3153,6 +3155,8 @@ BOOL WINAPI ImmTranslateMessage( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
     if ((vkey = data->vkey) == VK_PROCESSKEY) return FALSE;
     data->vkey = VK_PROCESSKEY;
+
+    builtin = ime->module == imm32_module;
     GetKeyboardState( state );
     scan = (lparam >> 0x10) & 0xffff;
 
@@ -3165,6 +3169,10 @@ BOOL WINAPI ImmTranslateMessage( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
     count = ime->pImeToAsciiEx( vkey, scan, state, &buffer.list, 0, data->handle );
     if (count >= ARRAY_SIZE(buffer.TransMsg)) return 0;
+
+    /* The built-in IME returns the original key if the driver declines it.
+     * Only replay it if user32 replaced the key with VK_PROCESSKEY. */
+    if (builtin && count == 1 && msgs[0].message == msg && msgs[0].wParam == wparam) return FALSE;
 
     for (i = 0; i < count; i++) PostMessageW( hwnd, msgs[i].message, msgs[i].wParam, msgs[i].lParam );
     TRACE( "%u messages generated\n", count );
@@ -3194,7 +3202,7 @@ BOOL WINAPI ImmProcessKey( HWND hwnd, HKL hkl, UINT vkey, LPARAM lparam, DWORD u
     ret = ime->pImeProcessKey( imc->handle, vkey, lparam, state );
     imc->vkey = ret ? vkey : VK_PROCESSKEY;
 
-    return ret;
+    return ret ? 2 /* IPHK_PROCESSBYIME */ : 0;
 }
 
 /***********************************************************************

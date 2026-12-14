@@ -5020,7 +5020,6 @@ static void test_ImmProcessKey(void)
         {0},
     };
     HKL hkl;
-    UINT_PTR ret;
     HIMC himc;
     HWND hwnd;
 
@@ -5047,9 +5046,7 @@ static void test_ImmProcessKey(void)
 
     ok_ret( 0, ImmProcessKey( hwnd, hkl, 'A', MAKELONG(0, 0x1e), 0 ) );
     ok_seq( process_key_0 );
-    ret = ImmProcessKey( hwnd, hkl, 'A', MAKELONG(1, 0x1e), 0 );
-    todo_wine
-    ok_ret( 2, ret );
+    ok_ret( 2, ImmProcessKey( hwnd, hkl, 'A', MAKELONG(1, 0x1e), 0 ) );
     ok_seq( process_key_1 );
     ok_ret( 2, ImmProcessKey( hwnd, hkl, 'A', MAKELONG(2, 0x1e), 0 ) );
     ok_seq( process_key_2 );
@@ -5063,7 +5060,7 @@ static void test_ImmProcessKey(void)
     ok_ne( NULL, himc, HIMC, "%p" );
     ok_ret( 'A', ImmGetVirtualKey( hwnd ) );
     ok_eq( default_himc, ImmAssociateContext( hwnd, himc ), HIMC, "%p" );
-    todo_wine ok_ret( VK_PROCESSKEY, ImmGetVirtualKey( hwnd ) );
+    ok_ret( VK_PROCESSKEY, ImmGetVirtualKey( hwnd ) );
     ok_eq( himc, ImmAssociateContext( hwnd, default_himc ), HIMC, "%p" );
     ok_ret( 'A', ImmGetVirtualKey( hwnd ) );
     ImmDestroyContext( himc );
@@ -7866,7 +7863,7 @@ static void test_ga_na_da(void)
 
     /* Korean IME uses ImeProcessKey and posts messages */
 
-    todo_wine ok_ret( 2, ImmProcessKey( hwnd, default_hkl, 'R', MAKELONG(1, 0x13), 0 ) );
+    ok_ret( 2, ImmProcessKey( hwnd, default_hkl, 'R', MAKELONG(1, 0x13), 0 ) );
     ok_ret( 0, ImmTranslateMessage( hwnd, WM_KEYDOWN, 'R', MAKELONG(1, 0x13) ) );
     ok_seq( empty_sequence );
     process_messages();
@@ -7879,32 +7876,32 @@ static void test_ga_na_da(void)
     process_messages();
     ok_seq( empty_sequence );
 
-    todo_wine ok_ret( 2, ImmProcessKey( hwnd, default_hkl, 'K', MAKELONG(1, 0x25), 0 ) );
+    ok_ret( 2, ImmProcessKey( hwnd, default_hkl, 'K', MAKELONG(1, 0x25), 0 ) );
     ok_ret( 0, ImmTranslateMessage( hwnd, WM_KEYDOWN, 'K', MAKELONG(1, 0x25) ) );
     process_messages();
     todo_wine ok_seq( partial_ga_seq );
 
-    todo_wine ok_ret( 2, ImmProcessKey( hwnd, default_hkl, 'S', MAKELONG(1, 0x1f), 0 ) );
+    ok_ret( 2, ImmProcessKey( hwnd, default_hkl, 'S', MAKELONG(1, 0x1f), 0 ) );
     ok_ret( 0, ImmTranslateMessage( hwnd, WM_KEYDOWN, 'S', MAKELONG(1, 0x1f) ) );
     process_messages();
     todo_wine ok_seq( partial_n_seq );
 
-    todo_wine ok_ret( 2, ImmProcessKey( hwnd, default_hkl, 'K', MAKELONG(1, 0x25), 0 ) );
+    ok_ret( 2, ImmProcessKey( hwnd, default_hkl, 'K', MAKELONG(1, 0x25), 0 ) );
     ok_ret( 0, ImmTranslateMessage( hwnd, WM_KEYDOWN, 'K', MAKELONG(1, 0x25) ) );
     process_messages();
     todo_wine ok_seq( partial_na_seq );
 
-    todo_wine ok_ret( 2, ImmProcessKey( hwnd, default_hkl, 'E', MAKELONG(1, 0x12), 0 ) );
+    ok_ret( 2, ImmProcessKey( hwnd, default_hkl, 'E', MAKELONG(1, 0x12), 0 ) );
     ok_ret( 0, ImmTranslateMessage( hwnd, WM_KEYDOWN, 'E', MAKELONG(1, 0x12) ) );
     process_messages();
     todo_wine ok_seq( partial_d_seq );
 
-    todo_wine ok_ret( 2, ImmProcessKey( hwnd, default_hkl, 'K', MAKELONG(1, 0x25), 0 ) );
+    ok_ret( 2, ImmProcessKey( hwnd, default_hkl, 'K', MAKELONG(1, 0x25), 0 ) );
     ok_ret( 0, ImmTranslateMessage( hwnd, WM_KEYDOWN, 'K', MAKELONG(1, 0x25) ) );
     process_messages();
     todo_wine ok_seq( partial_da_seq );
 
-    todo_wine ok_ret( 2, ImmProcessKey( hwnd, default_hkl, VK_RETURN, MAKELONG(1, 0x1c), 0 ) );
+    ok_ret( 2, ImmProcessKey( hwnd, default_hkl, VK_RETURN, MAKELONG(1, 0x1c), 0 ) );
     ok_ret( 0, ImmTranslateMessage( hwnd, WM_KEYDOWN, VK_RETURN, MAKELONG(1, 0x1c) ) );
     process_messages();
     todo_wine ok_seq( partial_return_seq );
