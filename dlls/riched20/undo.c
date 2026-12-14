@@ -77,6 +77,16 @@ static struct undo_item *add_undo( ME_TextEditor *editor, enum undo_type type )
     if (editor_undo_ignored(editor)) return NULL;
     if (editor->nUndoLimit == 0) return NULL;
 
+    /* An edit which invalidates the range (e.g. an OLE insertion) leaves
+     * the preedit in the document. Undo its insertion after that edit. */
+    if (editor->ime_len && !editor->keep_ime_range &&
+        (type == undo_insert_run || type == undo_delete_run || type == undo_split_para || type == undo_join_paras))
+    {
+        int len = editor->ime_len;
+        editor->ime_len = 0;
+        add_undo_delete_run( editor, editor->ime_start, len );
+    }
+
     undo = malloc( sizeof(*undo) );
     if (!undo) return NULL;
     undo->type = type;
@@ -128,6 +138,15 @@ static struct undo_item *add_undo( ME_TextEditor *editor, enum undo_type type )
     return undo;
 }
 
+/* Formatting and typing after a preedit can change the document while the
+ * temporary range is still displayed. Keep undo offsets independent of it. */
+static int undo_offset( const ME_TextEditor *editor, int pos )
+{
+    if (editor->ime_len && pos > editor->ime_start)
+        pos -= min( pos - editor->ime_start, editor->ime_len );
+    return pos;
+}
+
 BOOL add_undo_insert_run( ME_TextEditor *editor, int pos, const WCHAR *str, int len, int flags, ME_Style *style )
 {
     struct undo_item *undo = add_undo( editor, undo_insert_run );
@@ -141,7 +160,7 @@ BOOL add_undo_insert_run( ME_TextEditor *editor, int pos, const WCHAR *str, int 
     }
     memcpy( undo->u.insert_run.str, str, len * sizeof(WCHAR) );
     undo->u.insert_run.str[len] = 0;
-    undo->u.insert_run.pos = pos;
+    undo->u.insert_run.pos = undo_offset( editor, pos );
     undo->u.insert_run.len = len;
     undo->u.insert_run.flags = flags;
     undo->u.insert_run.style = style;
@@ -154,7 +173,7 @@ BOOL add_undo_set_para_fmt( ME_TextEditor *editor, const ME_Paragraph *para )
     struct undo_item *undo = add_undo( editor, undo_set_para_fmt );
     if (!undo) return FALSE;
 
-    undo->u.set_para_fmt.pos = para->nCharOfs;
+    undo->u.set_para_fmt.pos = undo_offset( editor, para->nCharOfs );
     undo->u.set_para_fmt.fmt = para->fmt;
     undo->u.set_para_fmt.border = para->border;
 
@@ -163,7 +182,15 @@ BOOL add_undo_set_para_fmt( ME_TextEditor *editor, const ME_Paragraph *para )
 
 BOOL add_undo_set_char_fmt( ME_TextEditor *editor, int pos, int len, const CHARFORMAT2W *fmt )
 {
-    struct undo_item *undo = add_undo( editor, undo_set_char_fmt );
+    struct undo_item *undo;
+
+    if (editor->ime_len)
+    {
+        int end = undo_offset( editor, pos + len );
+        pos = undo_offset( editor, pos );
+        if (!(len = end - pos)) return FALSE;
+    }
+    undo = add_undo( editor, undo_set_char_fmt );
     if (!undo) return FALSE;
 
     undo->u.set_char_fmt.pos = pos;
@@ -178,7 +205,7 @@ BOOL add_undo_join_paras( ME_TextEditor *editor, int pos )
     struct undo_item *undo = add_undo( editor, undo_join_paras );
     if (!undo) return FALSE;
 
-    undo->u.join_paras.pos = pos;
+    undo->u.join_paras.pos = undo_offset( editor, pos );
     return TRUE;
 }
 
@@ -187,7 +214,7 @@ BOOL add_undo_split_para( ME_TextEditor *editor, const ME_Paragraph *para, ME_St
     struct undo_item *undo = add_undo( editor, undo_split_para );
     if (!undo) return FALSE;
 
-    undo->u.split_para.pos = para->nCharOfs - eol_str->nLen;
+    undo->u.split_para.pos = undo_offset( editor, para->nCharOfs - eol_str->nLen );
     undo->u.split_para.eol_str = eol_str;
     undo->u.split_para.fmt = para->fmt;
     undo->u.split_para.border = para->border;
@@ -206,8 +233,8 @@ void add_undo_selection( ME_TextEditor *editor, LONG from, LONG to )
     struct undo_item *undo;
 
     if (from == to || !(undo = add_undo( editor, undo_selection ))) return;
-    undo->u.selection.cpMin = from;
-    undo->u.selection.cpMax = to;
+    undo->u.selection.cpMin = undo_offset( editor, from );
+    undo->u.selection.cpMax = undo_offset( editor, to );
 }
 
 BOOL add_undo_delete_run( ME_TextEditor *editor, int pos, int len )
@@ -215,7 +242,7 @@ BOOL add_undo_delete_run( ME_TextEditor *editor, int pos, int len )
     struct undo_item *undo = add_undo( editor, undo_delete_run );
     if (!undo) return FALSE;
 
-    undo->u.delete_run.pos = pos;
+    undo->u.delete_run.pos = undo_offset( editor, pos );
     undo->u.delete_run.len = len;
 
     return TRUE;
@@ -362,7 +389,10 @@ static void ME_PlayUndoItem(ME_TextEditor *editor, struct undo_item *undo)
   }
   case undo_selection:
     add_undo_selection( editor, undo->u.selection.cpMin, undo->u.selection.cpMax );
-    set_selection_cursors( editor, undo->u.selection.cpMin, undo->u.selection.cpMax );
+    /* On redo the replacement runs move the caret. Don't leave the
+     * undeletable final paragraph mark selected after a select-all. */
+    set_selection_cursors( editor, undo->u.selection.cpMin,
+                           editor->nUndoMode == umAddToRedo ? undo->u.selection.cpMax : undo->u.selection.cpMin );
     break;
   case undo_insert_run:
   {

@@ -390,6 +390,7 @@ typedef struct tagME_TextEditor
   ITextHost2 *texthost;
   unsigned int bEmulateVersion10 : 1;
   unsigned int emulate_50 : 1;
+  unsigned int keep_ime_range : 1;
   unsigned int in_place_active : 1;
   unsigned int have_texthost2 : 1;
   ME_TextBuffer *pBuffer;
@@ -435,6 +436,7 @@ typedef struct tagME_TextEditor
   DWORD freeze_count;
   enum { IME_INACTIVE, IME_COMPOSING, IME_PARTIAL_RESULT } ime_state;
   int ime_start, ime_len;
+  unsigned int ime_generation;
   DWORD selofs; /* The size of the selection bar on the left side of control */
   ME_SelectionType nSelectionType;
 

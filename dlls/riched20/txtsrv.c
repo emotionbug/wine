@@ -328,6 +328,9 @@ HRESULT __thiscall fnTextSrv_TxSetText( ITextServices *iface, const WCHAR *text 
     struct text_services *services = impl_from_ITextServices( iface );
     ME_Cursor cursor;
 
+    services->editor->ime_state = IME_INACTIVE;
+    services->editor->ime_len = 0;
+    services->editor->ime_generation++;
     ME_SetCursorToStart( services->editor, &cursor );
     ME_InternalDeleteText( services->editor, &cursor, ME_GetTextLength( services->editor ), FALSE );
     if (text) ME_InsertTextFromCursor( services->editor, 0, text, -1, services->editor->pBuffer->pDefaultStyle );

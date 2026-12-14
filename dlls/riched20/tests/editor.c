@@ -6773,6 +6773,7 @@ static void test_ime_cancel(void)
     SendMessageW(hwnd, WM_IME_STARTCOMPOSITION, 0, 0);
     SendMessageW(hwnd, WM_IME_COMPOSITION, comp[0], GCS_COMPSTR);
     SendMessageW(hwnd, EM_SETREADONLY, TRUE, 0);
+    SendMessageW(hwnd, WM_CLEAR, 0, 0);
     SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
     GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
     ok(!lstrcmpW(text, L"1x2AB"), "Got %s\n", wine_dbgstr_w(text));
@@ -7034,6 +7035,15 @@ static LRESULT WINAPI WM_NOTIFY_ParentMsgCheckProcA(HWND hwnd, UINT message, WPA
     return DefWindowProcA(hwnd, message, wParam, lParam);
 }
 
+static LRESULT WINAPI destroy_on_selchange(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    if (msg == WM_NOTIFY && ((NMHDR *)lparam)->code == EN_SELCHANGE)
+        DestroyWindow(((NMHDR *)lparam)->hwndFrom);
+    if (msg == WM_COMMAND && HIWORD(wparam) == EN_CHANGE)
+        ok(IsWindow((HWND)lparam), "Received EN_CHANGE from a destroyed control.\n");
+    return DefWindowProcA(hwnd, msg, wparam, lparam);
+}
+
 static void test_WM_NOTIFY(void)
 {
     HWND parent;
@@ -7117,6 +7127,18 @@ static void test_WM_NOTIFY(void)
 
     DestroyWindow(hwndRichedit_WM_NOTIFY);
     DestroyWindow(parent);
+
+    /* A selection notification can destroy the control before EN_CHANGE. */
+    cls = make_simple_class(destroy_on_selchange, "DestroyOnSelChange");
+    RegisterClassA(&cls);
+    parent = CreateWindowA(cls.lpszClassName, NULL, WS_POPUP, 0, 0, 200, 60, NULL, NULL, NULL, NULL);
+    ok(parent != NULL, "Failed to create parent window, error %lu\n", GetLastError());
+    hwndRichedit_WM_NOTIFY = new_richedit(parent);
+    SendMessageA(hwndRichedit_WM_NOTIFY, EM_SETEVENTMASK, 0, ENM_SELCHANGE | ENM_CHANGE);
+    SendMessageA(hwndRichedit_WM_NOTIFY, EM_REPLACESEL, TRUE, (LPARAM)"abc");
+    ok(!IsWindow(hwndRichedit_WM_NOTIFY), "Control was not destroyed.\n");
+    DestroyWindow(parent);
+    UnregisterClassA(cls.lpszClassName, cls.hInstance);
 }
 
 static ENLINK enlink;
@@ -7426,6 +7448,22 @@ static void test_undo_coalescing(void)
     SendMessageA(hwnd, WM_GETTEXT, sizeof(buffer), (LPARAM)buffer);
     result = strcmp(buffer, "");
     ok (result == 0, "expected '%s' but got '%s'\n", "", buffer);
+
+    /* A link created by replacing the entire selection belongs to the
+     * same transaction, including after redo. */
+    SetWindowTextW(hwnd, L"abc");
+    SendMessageW(hwnd, EM_AUTOURLDETECT, TRUE, 0);
+    SendMessageW(hwnd, EM_SETSEL, 0, -1);
+    SendMessageW(hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"http://winehq.org");
+    SendMessageW(hwnd, EM_UNDO, 0, 0);
+    GetWindowTextA(hwnd, buffer, sizeof(buffer));
+    ok(!strcmp(buffer, "abc"), "Got %s after undo.\n", wine_dbgstr_a(buffer));
+    SendMessageW(hwnd, EM_REDO, 0, 0);
+    GetWindowTextA(hwnd, buffer, sizeof(buffer));
+    ok(!strcmp(buffer, "http://winehq.org"), "Got %s after redo.\n", wine_dbgstr_a(buffer));
+    SendMessageW(hwnd, EM_UNDO, 0, 0);
+    GetWindowTextA(hwnd, buffer, sizeof(buffer));
+    ok(!strcmp(buffer, "abc"), "Got %s after second undo.\n", wine_dbgstr_a(buffer));
 
     DestroyWindow(hwnd);
 }

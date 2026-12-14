@@ -162,7 +162,6 @@ static ULONG WINAPI ITextHostImpl_Release( ITextHost2 *iface )
 
     if (!ref)
     {
-        SetWindowLongPtrW( host->window, 0, 0 );
         ITextServices_Release( host->text_srv );
         free( host );
     }
@@ -1084,45 +1083,23 @@ static LRESULT send_msg_filter( struct host *host, UINT msg, WPARAM *wparam, LPA
     return 0;
 }
 
-static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
-                                       LPARAM lparam, BOOL unicode )
+static LRESULT dispatch_message( struct host *host, UINT msg, WPARAM wparam, LPARAM lparam, BOOL unicode )
 {
-    struct host *host;
+    HWND hwnd = host->window;
     HRESULT hr = S_OK;
     LRESULT res = 0;
 
     TRACE( "enter hwnd %p msg %04x (%s) %Ix %Ix, unicode %d\n",
            hwnd, msg, get_msg_name(msg), wparam, lparam, unicode );
 
-    host = (struct host *)GetWindowLongPtrW( hwnd, 0 );
-    if (!host)
-    {
-        if (msg == WM_NCCREATE)
-        {
-            CREATESTRUCTW *pcs = (CREATESTRUCTW *)lparam;
-
-            TRACE( "WM_NCCREATE: hwnd %p style 0x%08lx\n", hwnd, pcs->style );
-            return create_windowed_editor( hwnd, pcs, RICHEDIT_20 );
-        }
-        else return DefWindowProcW( hwnd, msg, wparam, lparam );
-    }
-
     if ((((host->event_mask & ENM_KEYEVENTS) && msg >= WM_KEYFIRST && msg <= WM_KEYLAST) ||
          ((host->event_mask & ENM_MOUSEEVENTS) && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
          ((host->event_mask & ENM_SCROLLEVENTS) && msg >= WM_HSCROLL && msg <= WM_VSCROLL)))
     {
-        host->notify_level++;
         res = send_msg_filter( host, msg, &wparam, &lparam );
-        if (!--host->notify_level && host->defer_release)
+        if (res || host->defer_release)
         {
-            TRACE( "exit (filtered deferred release) hwnd %p msg %04x (%s) %Ix %Ix -> 0\n",
-                   hwnd, msg, get_msg_name(msg), wparam, lparam );
-            ITextHost2_Release( &host->ITextHost_iface );
-            return 0;
-        }
-
-        if (res)
-        {
+            if (msg == WM_CHAR) host->lead_byte = 0;
             TRACE( "exit (filtered %Iu) hwnd %p msg %04x (%s) %Ix %Ix -> 0\n",
                    res, hwnd, msg, get_msg_name(msg), wparam, lparam );
             return 0;
@@ -1172,27 +1149,14 @@ static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
             }
         }
         if (wc == '\r' && host->dialog_mode && host->emulate_10 && handle_dialog_enter( host )) break;
-        wparam = wc;
-    }
-    /* fall through */
-    case WM_UNICHAR:
-    case WM_IME_STARTCOMPOSITION:
-    case WM_IME_COMPOSITION:
-    case WM_IME_ENDCOMPOSITION:
-    case WM_CUT:
-    send_input:
-        /* The parent may destroy the control from EN_SELCHANGE or EN_CHANGE. */
-        host->notify_level++;
-        hr = ITextServices_TxSendMessage( host->text_srv, msg, wparam, lparam, &res );
-        if (!--host->notify_level && host->defer_release)
-        {
-            ITextHost2_Release( &host->ITextHost_iface );
-            return res;
-        }
+        hr = ITextServices_TxSendMessage( host->text_srv, msg, wc, lparam, &res );
         break;
+    }
 
     case WM_INPUTLANGCHANGE:
     case WM_KILLFOCUS:
+    case WM_IME_STARTCOMPOSITION:
+    case WM_IME_ENDCOMPOSITION:
         host->lead_byte = 0;
         hr = ITextServices_TxSendMessage( host->text_srv, msg, wparam, lparam, &res );
         break;
@@ -1222,11 +1186,6 @@ static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
         if (lparam) ME_EndToUnicode( codepage, textW );
         break;
     }
-    case WM_DESTROY:
-        if (!host->notify_level) ITextHost2_Release( &host->ITextHost_iface );
-        else host->defer_release = 1;
-        return 0;
-
     case WM_ERASEBKGND:
     {
         HDC hdc = (HDC)wparam;
@@ -1366,7 +1325,7 @@ static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
             if (host->dialog_mode && !host->emulate_10 && handle_dialog_enter( host )) break;
             /* fall through */
         default:
-            goto send_input;
+            hr = ITextServices_TxSendMessage( host->text_srv, msg, wparam, lparam, &res );
         }
         break;
 
@@ -1568,12 +1527,41 @@ static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
         hr = ITextServices_TxSendMessage( host->text_srv, msg, wparam, lparam, &res );
     }
 
-    if (hr == S_FALSE)
+    if (hr == S_FALSE && !host->defer_release)
         res = DefWindowProcW( hwnd, msg, wparam, lparam );
 
     TRACE( "exit hwnd %p msg %04x (%s) %Ix %Ix, unicode %d -> %Iu\n",
            hwnd, msg, get_msg_name(msg), wparam, lparam, unicode, res );
 
+    return res;
+}
+
+static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, BOOL unicode )
+{
+    struct host *host = (struct host *)GetWindowLongPtrW( hwnd, 0 );
+    LRESULT res;
+
+    if (!host)
+    {
+        if (msg == WM_NCCREATE)
+            return create_windowed_editor( hwnd, (CREATESTRUCTW *)lparam, RICHEDIT_20 );
+        return DefWindowProcW( hwnd, msg, wparam, lparam );
+    }
+
+    /* Any message can synchronously notify the parent, including one
+     * which reenters the control and destroys it from a nested notification. */
+    if (msg == WM_DESTROY)
+    {
+        SetWindowLongPtrW( hwnd, 0, 0 );
+        host->parent = NULL;
+        if (!host->notify_level) ITextHost2_Release( &host->ITextHost_iface );
+        else host->defer_release = 1;
+        return 0;
+    }
+
+    host->notify_level++;
+    res = dispatch_message( host, msg, wparam, lparam, unicode );
+    if (!--host->notify_level && host->defer_release) ITextHost2_Release( &host->ITextHost_iface );
     return res;
 }
 
@@ -1586,7 +1574,7 @@ static LRESULT WINAPI RichEdit50WndProcW( HWND hwnd, UINT msg, WPARAM wparam, LP
 
 static LRESULT WINAPI RichEditWndProcW( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
 {
-    BOOL unicode = msg != WM_IME_CHAR;
+    BOOL unicode = msg != WM_IME_CHAR || wparam <= 0xff;
 
     if (msg == WM_UNICHAR) return 0;
 

@@ -721,7 +721,7 @@ ME_Paragraph *para_join( ME_TextEditor *editor, ME_Paragraph *para, BOOL use_fir
     para->cell = next->cell;
   }
 
-  add_undo_split_para( editor, next, eol_str, cell );
+  if (!add_undo_split_para( editor, next, eol_str, cell )) ME_DestroyString( eol_str );
 
   if (cell)
   {

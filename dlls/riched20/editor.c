@@ -1628,20 +1628,33 @@ static BOOL editor_remove_ime_text( ME_TextEditor *editor )
     cursor_from_char_ofs( editor, editor->ime_start, &start );
     editor->ime_len = 0;
     editor->nUndoMode = umIgnore;
-    ME_InternalDeleteText( editor, &start, len, FALSE );
+    ME_InternalDeleteText( editor, &start, len, TRUE );
     editor->nUndoMode = mode;
     editor->nModifyStep = 1;
     return TRUE;
 }
 
+/* If the displayed text becomes permanent, older undo records still refer
+ * to the document before its insertion. */
+static void commit_ime_text( ME_TextEditor *editor )
+{
+    int len = editor->ime_len;
+
+    if (!len) return;
+    editor->ime_len = 0;
+    if (editor->emulate_50) ME_ContinueCoalescingTransaction( editor );
+    add_undo_delete_run( editor, editor->ime_start, len );
+    ME_CommitUndo( editor );
+}
+
 /* A change after the composition does not disturb its saved range. */
-static void prepare_ime_edit( ME_TextEditor *editor )
+static BOOL prepare_ime_edit( ME_TextEditor *editor )
 {
     LONG from, to;
 
-    if (!editor->ime_len) return;
+    if (!editor->ime_len) return FALSE;
     ME_GetSelectionOfs( editor, &from, &to );
-    if (from < editor->ime_start + editor->ime_len) editor_remove_ime_text( editor );
+    return from < editor->ime_start + editor->ime_len && editor_remove_ime_text( editor );
 }
 
 static void cancel_ime_composition( ME_TextEditor *editor )
@@ -1663,6 +1676,11 @@ static LRESULT ME_StreamIn(ME_TextEditor *editor, DWORD format, EDITSTREAM *stre
 
   TRACE("stream==%p editor==%p format==0x%lX\n", stream, editor, format);
   editor->nEventMask = 0;
+  if (!(format & SFF_SELECTION))
+  {
+    editor->ime_state = IME_INACTIVE;
+    editor->ime_generation++;
+  }
   editor_remove_ime_text( editor );
 
   ME_GetSelectionOfs(editor, &from, &to);
@@ -1690,7 +1708,13 @@ static LRESULT ME_StreamIn(ME_TextEditor *editor, DWORD format, EDITSTREAM *stre
     {
       if (editor->pCursors[0].run->nFlags & MERF_ENDPARA &&
           para_in_table( editor->pCursors[0].para ))
+      {
+        ME_ReleaseStyle( style );
+        ME_CommitUndo( editor );
+        editor->nEventMask = nEventMask;
+        ME_UpdateRepaint( editor, FALSE );
         return 0;
+      }
     }
   }
   else
@@ -2238,6 +2262,7 @@ int set_selection( ME_TextEditor *editor, int to, int from )
     TRACE("%d - %d\n", to, from );
 
     if (!editor->bHideSelection) ME_InvalidateSelection( editor );
+    editor->ime_generation++;
     end = set_selection_cursors( editor, to, from );
     editor_ensure_visible( editor, &editor->pCursors[0] );
     if (!editor->bHideSelection) ME_InvalidateSelection( editor );
@@ -2467,12 +2492,14 @@ static BOOL copy_or_cut( ME_TextEditor *editor, BOOL cut )
     HRESULT hr;
     LONG offs, count;
     int start_cursor;
+    BOOL removed;
 
     if (editor->password_char) return FALSE;
-    if (cut) cancel_ime_composition( editor );
+    removed = cut && !(editor->props & TXTBIT_READONLY) && editor_remove_ime_text( editor );
     start_cursor = ME_GetSelectionOfs( editor, &offs, &count );
     count -= offs;
     hr = editor_copy_or_cut( editor, cut, &editor->pCursors[start_cursor], count, NULL );
+    if (removed && FAILED( hr )) ME_UpdateRepaint( editor, FALSE );
     if (FAILED( hr )) editor_beep( editor, MB_ICONERROR );
 
     return SUCCEEDED( hr );
@@ -2503,6 +2530,22 @@ static void ME_UpdateSelectionLinkAttribute(ME_TextEditor *editor)
   ME_UpdateLinkAttribute( editor, &start, num_chars );
 }
 
+/* The final paragraph mark and protected table boundaries aren't replaced. */
+static int input_limit( ME_TextEditor *editor, LONG from, LONG to )
+{
+    int length = ME_GetTextLength( editor ), count = min( to, length ) - from;
+
+    if (count > 0)
+    {
+        ME_Cursor *start, *end;
+
+        ME_GetSelection( editor, &start, &end );
+        table_protect_partial_deletion( editor, start, &count );
+        length -= count;
+    }
+    return length < editor->nTextLimit ? editor->nTextLimit - length : 0;
+}
+
 static BOOL handle_enter(ME_TextEditor *editor)
 {
     BOOL shift_is_down = GetKeyState(VK_SHIFT) & 0x8000;
@@ -2525,7 +2568,7 @@ static BOOL handle_enter(ME_TextEditor *editor)
         cursor = editor->pCursors[0];
         para = cursor.para;
         ME_GetSelectionOfs(editor, &from, &to);
-        if (editor->nTextLimit > ME_GetTextLength(editor) - (to-from))
+        if (input_limit( editor, from, to ) >= (editor->bEmulateVersion10 && !shift_is_down ? 2 : 1))
         {
             if (!editor->bEmulateVersion10) /* v4.1 */
             {
@@ -2637,10 +2680,10 @@ static BOOL handle_enter(ME_TextEditor *editor)
                     ME_InsertTextFromCursor(editor, 0, L"\r", 1, eop_style);
                 else
                     ME_InsertTextFromCursor(editor, 0, L"\r\n", 2, eop_style);
+            ME_UpdateSelectionLinkAttribute(editor);
             ME_CommitCoalescingUndo(editor);
             SetCursor(NULL);
 
-            ME_UpdateSelectionLinkAttribute(editor);
             ME_UpdateRepaint(editor, FALSE);
             ME_SaveTempStyle(editor, style); /* set the temp insert style for the new para */
             ME_ReleaseStyle(style);
@@ -2679,6 +2722,9 @@ ME_KeyDown(ME_TextEditor *editor, WORD nKey)
       return TRUE;
     case VK_BACK:
     case VK_DELETE:
+    {
+      BOOL removed = FALSE, coalesce = FALSE;
+
       editor->nUDArrowX = -1;
       /* FIXME backspace and delete aren't the same, they act different wrt paragraph style of the merged paragraph */
       if (editor->props & TXTBIT_READONLY)
@@ -2689,26 +2735,41 @@ ME_KeyDown(ME_TextEditor *editor, WORD nKey)
         int pos = ME_GetCursorOfs( &editor->pCursors[0] );
         BOOL inside = pos >= editor->ime_start && pos <= editor->ime_start + editor->ime_len;
 
-        cancel_ime_composition( editor );
-        if ((!ME_IsSelection( editor ) && (selected || inside)) || (editor->props & TXTBIT_READONLY))
+        /* Notify only after the operation: a parent could otherwise change
+         * the selection between removing the preedit and deleting text. */
+        removed = editor_remove_ime_text( editor );
+        if (!ME_IsSelection( editor ) && (selected || inside))
+        {
+            ME_UpdateRepaint( editor, FALSE );
             return TRUE;
+        }
       }
       if (ME_IsSelection(editor))
       {
         ME_DeleteSelection(editor);
-        ME_CommitUndo(editor);
       }
       else if (nKey == VK_DELETE)
       {
         /* Delete stops group typing.
          * (See MSDN remarks on EM_STOPGROUPTYPING message) */
         ME_DeleteTextAtCursor(editor, 1, 1);
-        ME_CommitUndo(editor);
       }
-      else if (ME_ArrowKey(editor, VK_LEFT, FALSE, FALSE))
+      else
       {
         BOOL bDeletionSucceeded;
+
+        if (removed)
+        {
+            if (!ME_MoveCursorChars( editor, &editor->pCursors[0], -1, FALSE ))
+            {
+                ME_UpdateRepaint( editor, FALSE );
+                return TRUE;
+            }
+            editor->pCursors[1] = editor->pCursors[0];
+        }
+        else if (!ME_ArrowKey(editor, VK_LEFT, FALSE, FALSE)) return TRUE;
         /* Backspace can be grouped for a single undo */
+        coalesce = TRUE;
         ME_ContinueCoalescingTransaction(editor);
         bDeletionSucceeded = ME_DeleteTextAtCursor(editor, 1, 1);
         if (!bDeletionSucceeded && !editor->bEmulateVersion10) { /* v4.1 */
@@ -2717,15 +2778,15 @@ ME_KeyDown(ME_TextEditor *editor, WORD nKey)
            */
           ME_ArrowKey(editor, VK_RIGHT, FALSE, FALSE);
         }
-        ME_CommitCoalescingUndo(editor);
       }
-      else
-        return TRUE;
       table_move_from_row_start( editor );
       ME_UpdateSelectionLinkAttribute(editor);
+      if (coalesce) ME_CommitCoalescingUndo(editor);
+      else ME_CommitUndo(editor);
       ME_UpdateRepaint(editor, FALSE);
       ME_SendRequestResize(editor, FALSE);
       return TRUE;
+    }
     case VK_RETURN:
       if (!editor->bEmulateVersion10)
           return handle_enter(editor);
@@ -2809,9 +2870,9 @@ static LRESULT handle_wm_char( ME_TextEditor *editor, UINT ch )
     ME_Paragraph *para;
     LONG from, to;
     BOOL ctrl_is_down = GetKeyState(VK_CONTROL) & 0x8000;
-    int length, len = ch > 0xffff ? 2 : 1;
+    int len = ch > 0xffff ? 2 : 1;
+    BOOL removed = prepare_ime_edit( editor );
 
-    prepare_ime_edit( editor );
     cursor = editor->pCursors[0];
     para = cursor.para;
     ME_GetSelectionOfs(editor, &from, &to);
@@ -2855,18 +2916,15 @@ static LRESULT handle_wm_char( ME_TextEditor *editor, UINT ch )
       if (para_in_table( para ) && cursor.run->nFlags & MERF_ENDPARA && from == to)
       {
         /* Text should not be inserted at the end of the table. */
+        if (removed) ME_UpdateRepaint( editor, FALSE );
         editor_beep( editor, -1 );
         return 0;
       }
     }
     /* FIXME maybe it would make sense to call EM_REPLACESEL instead ? */
-    /* The selection can include the final paragraph mark, which isn't deleted. */
-    length = ME_GetTextLength( editor );
-    if (length - (min( to, length ) - from) + len <= editor->nTextLimit)
+    if (input_limit( editor, from, to ) >= len)
     {
       ME_Style *style = style_get_insert_style( editor, editor->pCursors );
-      ME_UndoMode mode = editor->nUndoMode;
-      int ime_len = editor->ime_len;
       WCHAR str[2];
 
       if (len == 2)
@@ -2876,18 +2934,19 @@ static LRESULT handle_wm_char( ME_TextEditor *editor, UINT ch )
           str[1] = 0xdc00 + (ch & 0x3ff);
       }
       else str[0] = ch;
-      if (editor->ime_state != IME_INACTIVE) editor->nUndoMode = umIgnore;
+      /* prepare_ime_edit() only keeps the preedit for typing after it. */
+      editor->keep_ime_range = !!editor->ime_len;
       ME_ContinueCoalescingTransaction(editor);
+      add_undo_selection( editor, from, to );
       if (editor->input_style & ES_LOWERCASE) CharLowerBuffW( str, len );
       ME_InsertTextFromCursor(editor, 0, str, len, style);
       ME_ReleaseStyle(style);
+      ME_UpdateSelectionLinkAttribute(editor);
       ME_CommitCoalescingUndo(editor);
-      editor->nUndoMode = mode;
-      editor->ime_len = ime_len;
+      editor->keep_ime_range = FALSE;
       ITextHost_TxSetCursor(editor->texthost, NULL, FALSE);
     }
 
-    ME_UpdateSelectionLinkAttribute(editor);
     ME_UpdateRepaint(editor, FALSE);
   }
   return 0;
@@ -2900,33 +2959,35 @@ static BOOL replace_ime_text( ME_TextEditor *editor, WCHAR *str, int len, BOOL r
     BOOL composing = editor->ime_state != IME_INACTIVE;
     ME_Style *style;
     LONG from, to;
-    int length, limit, start;
+    int limit, start;
 
     ME_GetSelectionOfs( editor, &from, &to );
-    length = ME_GetTextLength( editor );
-    if (result) length -= min( to, length ) - from;
-    limit = length < editor->nTextLimit ? editor->nTextLimit - length : 0;
+    start = removed ? editor->ime_start : from;
+    /* START already consumed the selection. A later selection doesn't
+     * belong to the IME, even if the result arrives with a new preedit. */
+    limit = result && !composing ? input_limit( editor, from, to ) : input_limit( editor, start, start );
     if (len > limit)
     {
         len = limit;
         if (len && IS_SURROGATE_PAIR( str[len - 1], str[len] )) len--;
     }
-    if (!len) return removed;
+    if (!len || (!(editor->props & TXTBIT_MULTILINE) && (*str == '\r' || *str == '\n')))
+        return removed;
 
     if (!result)
     {
         /* Preedit changes the displayed document, not the undo or redo history. */
         editor->nUndoMode = umIgnore;
-        start = removed ? editor->ime_start : from;
         set_selection_cursors( editor, start, start );
     }
     else
     {
+        if (composing) set_selection_cursors( editor, start, start );
         /* RichEdit 5.0 groups results within a composition. Earlier versions
          * join a direct result to the preceding typed text instead. */
         if (editor->emulate_50 ? composing : !composing)
             ME_ContinueCoalescingTransaction( editor );
-        add_undo_selection( editor, from, to );
+        if (!composing) add_undo_selection( editor, from, to );
         if (editor->input_style & ES_LOWERCASE) CharLowerBuffW( str, len );
     }
 
@@ -2936,6 +2997,7 @@ static BOOL replace_ime_text( ME_TextEditor *editor, WCHAR *str, int len, BOOL r
     ME_ReleaseStyle( style );
     if (result)
     {
+        ME_UpdateSelectionLinkAttribute( editor );
         if (editor->emulate_50 && !composing) ME_CommitUndo( editor );
         else ME_CommitCoalescingUndo( editor );
     }
@@ -2965,6 +3027,7 @@ static void handle_ime_composition( ME_TextEditor *editor, LPARAM flags )
     WCHAR buffer[64], *str = buffer;
     LONG result = 0, comp = 0, cursor = -1;
     BOOL changed = FALSE;
+    unsigned int generation = editor->ime_generation;
     HIMC context;
     size_t size;
 
@@ -2979,7 +3042,11 @@ static void handle_ime_composition( ME_TextEditor *editor, LPARAM flags )
     if (flags & GCS_COMPSTR) comp = ImmGetCompositionStringW( context, GCS_COMPSTR, NULL, 0 );
     if (editor->emulate_50 && comp > (LONG)sizeof(WCHAR) && (flags & GCS_CURSORPOS))
         cursor = ImmGetCompositionStringW( context, GCS_CURSORPOS, NULL, 0 );
-    if (result == IMM_ERROR_NODATA && comp > 0) result = 0;
+    if (result == IMM_ERROR_NODATA && comp > 0)
+    {
+        flags &= ~GCS_RESULTSTR;
+        result = 0;
+    }
     if (comp == IMM_ERROR_NODATA && result > 0) comp = 0;
     if (result >= 0 && comp >= 0)
     {
@@ -2991,14 +3058,15 @@ static void handle_ime_composition( ME_TextEditor *editor, LPARAM flags )
     }
     ITextHost_TxImmReleaseContext( editor->texthost, context );
 
-    if (result >= 0 && comp >= 0 && !(editor->props & TXTBIT_READONLY))
+    /* A windowless host may have ended or replaced the composition in
+     * either of the context callbacks. Don't apply a stale IMM snapshot. */
+    if (result >= 0 && comp >= 0 && generation == editor->ime_generation && !(editor->props & TXTBIT_READONLY))
     {
         if (editor->ime_state != IME_INACTIVE)
             editor->ime_state = comp && (flags & GCS_RESULTSTR) ? IME_PARTIAL_RESULT : IME_COMPOSING;
         if (!result && !comp) changed = editor_remove_ime_text( editor );
         if (result) changed = replace_ime_text( editor, str, result / sizeof(WCHAR), TRUE, 0 );
-        if (comp && (!result || changed))
-            changed |= replace_ime_text( editor, str + result / sizeof(WCHAR), comp / sizeof(WCHAR), FALSE, cursor );
+        if (comp) changed |= replace_ime_text( editor, str + result / sizeof(WCHAR), comp / sizeof(WCHAR), FALSE, cursor );
     }
     if (str != buffer) free( str );
     if (changed) ME_UpdateRepaint( editor, FALSE );
@@ -3190,6 +3258,7 @@ ME_TextEditor *ME_MakeEditor( ITextHost *texthost, enum rich_edit_version versio
 
   ed->bEmulateVersion10 = version == RICHEDIT_10;
   ed->emulate_50 = version == RICHEDIT_50;
+  ed->keep_ime_range = FALSE;
   ed->in_place_active = FALSE;
   ed->total_rows = 0;
   ed->input_style = 0;
@@ -3228,6 +3297,7 @@ ME_TextEditor *ME_MakeEditor( ITextHost *texthost, enum rich_edit_version versio
   ed->nTextLimit = TEXT_LIMIT_DEFAULT;
   ed->ime_state = IME_INACTIVE;
   ed->ime_len = 0;
+  ed->ime_generation = 0;
   list_init( &ed->undo_stack );
   list_init( &ed->redo_stack );
   ed->nUndoStackSize = 0;
@@ -3418,8 +3488,9 @@ void ME_ReplaceSel(ME_TextEditor *editor, BOOL can_undo, const WCHAR *str, int l
   if (editor->emulate_50 && editor->ime_state != IME_INACTIVE)
   {
       /* An explicit replacement finishes the composition in place. */
+      editor->ime_generation++;
       editor->ime_state = IME_INACTIVE;
-      editor->ime_len = 0;
+      commit_ime_text( editor );
       ME_CommitUndo( editor );
   }
   else prepare_ime_edit( editor );
@@ -3437,11 +3508,12 @@ void ME_ReplaceSel(ME_TextEditor *editor, BOOL can_undo, const WCHAR *str, int l
    */
   if (len>0 && str[len-1] == '\n')
     ME_ClearTempStyle(editor);
+  ME_UpdateSelectionLinkAttribute(editor);
   ME_CommitUndo(editor);
   editor->nUndoMode = mode;
   editor->ime_len = ime_len;
-  ME_UpdateSelectionLinkAttribute(editor);
-  if (!can_undo)
+  /* A permanent, non-undoable change invalidates old undo and redo offsets. */
+  if (!can_undo || (ime_len && (len || from != to)))
     ME_EmptyUndoStack(editor);
   ME_UpdateRepaint(editor, FALSE);
 }
@@ -3584,6 +3656,7 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
     /* Setting a max stack size keeps wine from getting killed 
       for hogging memory. Windows allocates all this memory at once, so
       no program would realistically set a value above our maximum. */
+    if (!editor->nUndoLimit) ME_EmptyUndoStack( editor );
     return editor->nUndoLimit;
   }
   case EM_CANUNDO:
@@ -3697,6 +3770,8 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
       ME_InternalDeleteText(editor, &editor->pCursors[nStartCursor], to - from, FALSE);
     } else {
       ME_Cursor start;
+      editor->ime_state = IME_INACTIVE;
+      editor->ime_generation++;
       ME_SetCursorToStart(editor, &start);
       ME_InternalDeleteText(editor, &start, ME_GetTextLength(editor), FALSE);
       style = editor->pBuffer->pDefaultStyle;
@@ -3831,6 +3906,7 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
     LONG from, to;
     int nStartCursor;
 
+    if (editor->props & TXTBIT_READONLY) return 0;
     editor_remove_ime_text( editor );
     nStartCursor = ME_GetSelectionOfs(editor, &from, &to);
     ME_InternalDeleteText(editor, &editor->pCursors[nStartCursor], to-from, FALSE);
@@ -3884,6 +3960,9 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
   case WM_SETTEXT:
   {
     ME_Cursor cursor;
+    editor->ime_state = IME_INACTIVE;
+    editor->ime_len = 0;
+    editor->ime_generation++;
     ME_SetCursorToStart(editor, &cursor);
     ME_InternalDeleteText(editor, &cursor, ME_GetTextLength(editor), FALSE);
     if (lParam)
@@ -4251,7 +4330,7 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
     goto do_default;
   case WM_UNICHAR:
     if (wParam == UNICODE_NOCHAR) return TRUE;
-    if (wParam > 0x10ffff) return 0;
+    if (wParam > 0x10ffff || (wParam >= 0xd800 && wParam <= 0xdfff)) return 0;
     /* fall through */
   case WM_CHAR:
     if (editor->emulate_50 && editor->ime_state != IME_INACTIVE) return 0;
@@ -4392,10 +4471,16 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
     return handle_wm_char( editor, (WCHAR)wParam );
   case WM_IME_STARTCOMPOSITION:
     if (editor->input_style & (ES_NOIME | ES_SELFIME) || editor->props & TXTBIT_READONLY) return 0;
-    if (editor->ime_state == IME_INACTIVE) ME_CommitUndo( editor );
+    editor->ime_generation++;
+    if (editor->ime_state != IME_INACTIVE)
+    {
+        editor->ime_state = IME_COMPOSING;
+        cancel_ime_composition( editor );
+        return 0;
+    }
+    ME_CommitUndo( editor );
     editor->ime_state = IME_COMPOSING;
-    if (editor->ime_len) cancel_ime_composition( editor );
-    else if (ME_IsSelection( editor ))
+    if (ME_IsSelection( editor ))
     {
         LONG from, to;
 
@@ -4409,6 +4494,7 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
     return 0;
   case WM_IME_COMPOSITION:
     if (editor->input_style & ES_NOIME || editor->props & TXTBIT_READONLY) return 0;
+    editor->ime_generation++;
     if (lParam) handle_ime_composition( editor, lParam );
     else
     {
@@ -4417,16 +4503,17 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
     }
     return 0;
   case WM_IME_ENDCOMPOSITION:
+    editor->ime_generation++;
     /* An END after a partial result belongs to the previous composition. */
     if (editor->ime_state == IME_PARTIAL_RESULT && editor->ime_len && !(editor->props & TXTBIT_READONLY))
     {
         editor->ime_state = IME_COMPOSING;
         return 0;
     }
+    if (editor->props & TXTBIT_READONLY) commit_ime_text( editor );
     if (editor->emulate_50 && editor->ime_state != IME_INACTIVE) ME_CommitUndo( editor );
     editor->ime_state = IME_INACTIVE;
-    if (editor->props & TXTBIT_READONLY) editor->ime_len = 0;
-    else cancel_ime_composition( editor );
+    cancel_ime_composition( editor );
     return 0;
   case EM_GETOLEINTERFACE:
     IRichEditOle_AddRef( editor->richole );
