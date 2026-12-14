@@ -185,6 +185,7 @@ static void test_unicode_input(void)
 {
     HWND hwnd = new_window(MSFTEDIT_CLASS, 0, NULL);
     WCHAR text[8];
+    LRESULT sel;
 
     ok(SendMessageW(hwnd, WM_UNICHAR, UNICODE_NOCHAR, 0), "Missing WM_UNICHAR support.\n");
     SetWindowTextW(hwnd, L"123");
@@ -199,6 +200,16 @@ static void test_unicode_input(void)
     SendMessageW(hwnd, WM_UNICHAR, 0x10fffd, 1);
     GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
     ok(!lstrcmpW(text, L"1\xdbff\xdffd" L"3"), "Got %s\n", wine_dbgstr_w(text));
+
+    /* Select all includes a paragraph mark but frees only the actual text. */
+    SendMessageW(hwnd, EM_SETSEL, 0, -1);
+    sel = SendMessageW(hwnd, EM_GETSEL, 0, 0);
+    SendMessageW(hwnd, EM_SETLIMITTEXT, 1, 0);
+    SendMessageW(hwnd, WM_UNICHAR, 0x1f643, 1);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"1\xdbff\xdffd" L"3"), "Got %s\n", wine_dbgstr_w(text));
+    ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == sel, "Selection changed.\n");
+    ok(SendMessageW(hwnd, EM_GETLIMITTEXT, 0, 0) == 1, "Text limit changed.\n");
 
     SetWindowTextW(hwnd, L"");
     SendMessageW(hwnd, WM_IME_CHAR, 0xd55c, 1);

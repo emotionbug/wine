@@ -2760,7 +2760,7 @@ static LRESULT handle_wm_char( ME_TextEditor *editor, UINT ch )
     ME_Paragraph *para = cursor.para;
     LONG from, to;
     BOOL ctrl_is_down = GetKeyState(VK_CONTROL) & 0x8000;
-    int len = ch > 0xffff ? 2 : 1;
+    int length, len = ch > 0xffff ? 2 : 1;
     ME_GetSelectionOfs(editor, &from, &to);
     if (ch == '\t' &&
         /* v4.1 allows tabs to be inserted with ctrl key down */
@@ -2807,8 +2807,9 @@ static LRESULT handle_wm_char( ME_TextEditor *editor, UINT ch )
       }
     }
     /* FIXME maybe it would make sense to call EM_REPLACESEL instead ? */
-    /* WM_CHAR is restricted to nTextLimit */
-    if (ME_GetTextLength(editor) - (to - from) + len <= editor->nTextLimit)
+    /* The selection can include the final paragraph mark, which isn't deleted. */
+    length = ME_GetTextLength( editor );
+    if (length - (min( to, length ) - from) + len <= editor->nTextLimit)
     {
       ME_Style *style = style_get_insert_style( editor, editor->pCursors );
       WCHAR str[2];
