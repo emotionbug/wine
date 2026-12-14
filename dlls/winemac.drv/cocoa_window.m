@@ -3942,20 +3942,12 @@ uint32_t macdrv_window_background_color(void)
  * processed by input sources (AKA IMEs). This is only called when there is an
  * active non-keyboard input source.
  */
-bool macdrv_send_keydown_to_input_source(int keyc, unsigned int flags, int repeat, void *update)
+bool macdrv_send_keydown_to_input_source(WineWindow *window, int keyc, unsigned int flags, int repeat, void *update)
 {
     __block bool ret;
 
     OnMainThread(^{
-        WineWindow* window = (WineWindow*)[NSApp keyWindow];
-        if (![window isKindOfClass:[WineWindow class]])
-        {
-            window = (WineWindow*)[NSApp mainWindow];
-            if (![window isKindOfClass:[WineWindow class]])
-                window = [[WineApplicationController sharedController] frontWineWindow];
-        }
-
-        if (window)
+        if ([window isKeyWindow])
         {
             NSUInteger localFlags = flags;
             CGEventRef c;
@@ -3984,17 +3976,10 @@ bool macdrv_send_keydown_to_input_source(int keyc, unsigned int flags, int repea
     return ret;
 }
 
-void macdrv_clear_ime_text(void)
+void macdrv_clear_ime_text(WineWindow *window)
 {
+    if (!window) return;
     OnMainThreadAsync(^{
-        WineWindow* window = (WineWindow*)[NSApp keyWindow];
-        if (![window isKindOfClass:[WineWindow class]])
-        {
-            window = (WineWindow*)[NSApp mainWindow];
-            if (![window isKindOfClass:[WineWindow class]])
-                window = [[WineApplicationController sharedController] frontWineWindow];
-        }
-        if (window)
-            [[window contentView] clearMarkedText];
+        if ([[window contentView] hasMarkedText]) [[window contentView] clearMarkedText];
     });
 }

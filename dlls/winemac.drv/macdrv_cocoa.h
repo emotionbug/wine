@@ -481,8 +481,8 @@ extern void macdrv_release_remote_layer(void* hwnd, unsigned int context_id);
 extern bool macdrv_get_view_backing_size(WineContentView *view, int backing_size[2]);
 extern void macdrv_set_view_backing_size(WineContentView *view, const int backing_size[2]);
 extern uint32_t macdrv_window_background_color(void);
-extern bool macdrv_send_keydown_to_input_source(int keyc, unsigned int flags, int repeat, void *update);
-extern void macdrv_clear_ime_text(void);
+extern bool macdrv_send_keydown_to_input_source(WineWindow *window, int keyc, unsigned int flags, int repeat, void *update);
+extern void macdrv_clear_ime_text(WineWindow *window);
 
 
 /* keyboard */

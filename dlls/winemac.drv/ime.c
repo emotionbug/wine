@@ -38,7 +38,8 @@ UINT macdrv_ImeToAsciiEx( UINT vkey, UINT vsc, const BYTE *state, void *update )
 {
     struct macdrv_thread_data *thread_data = macdrv_thread_data();
     unsigned int flags;
-    int keyc;
+    WineWindow *window;
+    int keyc, match = -1;
     BOOL repeat = !!(vsc & KF_REPEAT);
 
     TRACE( "vkey %#x vsc %#x state %p update %p\n", vkey, vsc, state, update );
@@ -66,14 +67,23 @@ UINT macdrv_ImeToAsciiEx( UINT vkey, UINT vsc, const BYTE *state, void *update )
     if (state[VK_MENU] & 0x80) flags |= NX_COMMANDMASK;
     else flags &= ~(NX_COMMANDMASK | NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK);
 
-    /* Find the Mac keycode corresponding to the scan code */
+    /* Keys such as Return and keypad Enter share a virtual key. Fall back
+     * to the virtual key alone for input without a matching scan code. */
     for (keyc = 0; keyc < ARRAY_SIZE(thread_data->keyc2vkey); keyc++)
-        if (thread_data->keyc2vkey[keyc] == vkey) break;
-    if (keyc >= ARRAY_SIZE(thread_data->keyc2vkey)) return STATUS_NOT_IMPLEMENTED;
+    {
+        if (thread_data->keyc2vkey[keyc] != vkey) continue;
+        if (match == -1) match = keyc;
+        if (thread_data->keyc2scan[keyc] != (vsc & 0x1ff)) continue;
+        match = keyc;
+        break;
+    }
+    if (match == -1) return STATUS_NOT_IMPLEMENTED;
+    if (!(window = macdrv_get_cocoa_window( NtUserGetAncestor( get_focus(), GA_ROOT ), FALSE )))
+        return STATUS_NOT_IMPLEMENTED;
 
-    TRACE( "flags %#x keyc %#x\n", flags, keyc );
+    TRACE( "flags %#x keyc %#x\n", flags, match );
 
-    return macdrv_send_keydown_to_input_source( keyc, flags, repeat, update ) ? STATUS_SUCCESS : STATUS_NOT_IMPLEMENTED;
+    return macdrv_send_keydown_to_input_source( window, match, flags, repeat, update ) ? STATUS_SUCCESS : STATUS_NOT_IMPLEMENTED;
 }
 
 
@@ -98,7 +108,8 @@ BOOL macdrv_SetIMECompositionRect( HWND hwnd, RECT rect )
 void macdrv_NotifyIMEStatus( HWND hwnd, UINT status )
 {
     TRACE( "hwnd %p, status %#x\n", hwnd, status );
-    if (!status) macdrv_clear_ime_text();
+    if (hwnd && (status == WINE_IME_STATUS_DEACTIVATE || (!status && hwnd == get_focus())))
+        macdrv_clear_ime_text( macdrv_get_cocoa_window( NtUserGetAncestor( hwnd, GA_ROOT ), FALSE ) );
 }
 
 
