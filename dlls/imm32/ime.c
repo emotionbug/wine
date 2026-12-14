@@ -496,8 +496,6 @@ BOOL WINAPI ImeInquire( IMEINFO *info, WCHAR *ui_class, DWORD flags )
     memset( info, 0, sizeof(*info) );
     info->dwPrivateDataSize = sizeof(struct ime_private);
     info->fdwProperty = IME_PROP_UNICODE | IME_PROP_AT_CARET;
-    info->fdwConversionCaps = IME_CMODE_NATIVE | IME_CMODE_FULLSHAPE;
-    info->fdwSentenceCaps = IME_SMODE_AUTOMATIC;
     info->fdwUICaps = UI_CAP_2700;
     /* Tell App we cannot accept ImeSetCompositionString calls */
     info->fdwSCSCaps = 0;

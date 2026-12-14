@@ -22,6 +22,7 @@
 #define COBJMACROS
 #include "initguid.h"
 #include "imm_private.h"
+#include "wine/ime.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(imm);
 
@@ -535,6 +536,16 @@ BOOL WINAPI ImmLoadIME( HKL hkl )
 
     ime->hkl = hkl;
     if (!ime->pImeInquire( &ime->info, buffer, 0 )) goto failed;
+    if (use_default_ime)
+    {
+        const struct wine_ime_layout *layout = wine_get_ime_layout( hkl );
+
+        if (layout)
+        {
+            ime->info.fdwConversionCaps = layout->conversion;
+            ime->info.fdwSentenceCaps = layout->sentence;
+        }
+    }
 
     if (ime_is_unicode( ime )) lstrcpynW( ime->ui_class, buffer, ARRAY_SIZE(ime->ui_class) );
     else MultiByteToWideChar( CP_ACP, 0, (char *)buffer, -1, ime->ui_class, ARRAY_SIZE(ime->ui_class) );
