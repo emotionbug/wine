@@ -450,6 +450,11 @@ NTSTATUS SYSCALL_API NtGdiDdDDIWaitForSynchronizationObjectFromCpu( const D3DKMT
     SYSCALL_FUNC( NtGdiDdDDIWaitForSynchronizationObjectFromCpu );
 }
 
+NTSTATUS SYSCALL_API NtGdiDdDDIWaitForVerticalBlankEvent( const D3DKMT_WAITFORVERTICALBLANKEVENT *desc )
+{
+    SYSCALL_FUNC( NtGdiDdDDIWaitForVerticalBlankEvent );
+}
+
 BOOL SYSCALL_API NtGdiDeleteClientObj( HGDIOBJ handle )
 {
     SYSCALL_FUNC( NtGdiDeleteClientObj );

@@ -8202,6 +8202,30 @@ done:
     return status;
 }
 
+NTSTATUS wait_for_vertical_blank( const LUID *luid, UINT id )
+{
+    LARGE_INTEGER now, freq, delay;
+    NTSTATUS status = STATUS_SUCCESS;
+    struct source *source;
+    LONGLONG period;
+    UINT rate = 0;
+
+    if (!lock_display_devices( FALSE )) return STATUS_DEVICE_NOT_READY;
+    if (!(source = find_vidpn_source( luid, id ))) status = STATUS_INVALID_PARAMETER;
+    else if (!(source->state_flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || is_detached_mode( &source->current ))
+        status = STATUS_DEVICE_NOT_READY;
+    else rate = source->current.dmDisplayFrequency;
+    unlock_display_devices();
+    if (status) return status;
+
+    /* Simulate a common refresh boundary for all threads waiting on this source. */
+    if (rate <= 1) rate = 60;
+    NtQueryPerformanceCounter( &now, &freq );
+    if (!(period = freq.QuadPart / rate)) return STATUS_INVALID_PARAMETER;
+    delay.QuadPart = -((period - now.QuadPart % period) * TICKSPERSEC / freq.QuadPart);
+    return NtDelayExecution( FALSE, &delay );
+}
+
 /* Find the GPU device UUID corresponding to a LUID */
 BOOL get_gpu_uuid_from_luid( const LUID *luid, GUID *uuid )
 {

@@ -1284,6 +1284,30 @@ NTSTATUS WINAPI NtGdiDdDDICheckVidPnExclusiveOwnership( const D3DKMT_CHECKVIDPNE
     return STATUS_SUCCESS;
 }
 
+/******************************************************************************
+ *           NtGdiDdDDIWaitForVerticalBlankEvent    (win32u.@)
+ */
+NTSTATUS WINAPI NtGdiDdDDIWaitForVerticalBlankEvent( const D3DKMT_WAITFORVERTICALBLANKEVENT *desc )
+{
+    const LUID *adapter, *device;
+    LUID luid;
+
+    if (!desc) return STATUS_INVALID_PARAMETER;
+    TRACE( "adapter %#x, device %#x, source %u\n", desc->hAdapter, desc->hDevice, desc->VidPnSourceId );
+
+    pthread_mutex_lock( &d3dkmt_lock );
+    if (!(adapter = get_adapter_luid( desc->hAdapter )) ||
+        (desc->hDevice && (!(device = get_device_luid( desc->hDevice )) || memcmp( adapter, device, sizeof(luid) ))))
+    {
+        pthread_mutex_unlock( &d3dkmt_lock );
+        return STATUS_INVALID_PARAMETER;
+    }
+    luid = *adapter;
+    pthread_mutex_unlock( &d3dkmt_lock );
+
+    return wait_for_vertical_blank( &luid, desc->VidPnSourceId );
+}
+
 struct vk_physdev_info
 {
     VkPhysicalDeviceProperties2 properties2;

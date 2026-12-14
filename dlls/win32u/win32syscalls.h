@@ -392,7 +392,7 @@
     SYSCALL_ENTRY( 0x1184, NtGdiDdDDIWaitForSynchronizationObject, 0 ) \
     SYSCALL_ENTRY( 0x1185, NtGdiDdDDIWaitForSynchronizationObjectFromCpu, 4 ) \
     SYSCALL_ENTRY( 0x1186, NtGdiDdDDIWaitForSynchronizationObjectFromGpu, 0 ) \
-    SYSCALL_ENTRY( 0x1187, NtGdiDdDDIWaitForVerticalBlankEvent, 0 ) \
+    SYSCALL_ENTRY( 0x1187, NtGdiDdDDIWaitForVerticalBlankEvent, 4 ) \
     SYSCALL_ENTRY( 0x1188, NtGdiDdDDIWaitForVerticalBlankEvent2, 0 ) \
     SYSCALL_ENTRY( 0x1189, NtGdiDdDestroyFullscreenSprite, 0 ) \
     SYSCALL_ENTRY( 0x118a, NtGdiDdNotifyFullscreenSpriteUpdate, 0 ) \
@@ -1934,7 +1934,7 @@
     SYSCALL_ENTRY( 0x1184, NtGdiDdDDIWaitForSynchronizationObject, 0 ) \
     SYSCALL_ENTRY( 0x1185, NtGdiDdDDIWaitForSynchronizationObjectFromCpu, 8 ) \
     SYSCALL_ENTRY( 0x1186, NtGdiDdDDIWaitForSynchronizationObjectFromGpu, 0 ) \
-    SYSCALL_ENTRY( 0x1187, NtGdiDdDDIWaitForVerticalBlankEvent, 0 ) \
+    SYSCALL_ENTRY( 0x1187, NtGdiDdDDIWaitForVerticalBlankEvent, 8 ) \
     SYSCALL_ENTRY( 0x1188, NtGdiDdDDIWaitForVerticalBlankEvent2, 0 ) \
     SYSCALL_ENTRY( 0x1189, NtGdiDdDestroyFullscreenSprite, 0 ) \
     SYSCALL_ENTRY( 0x118a, NtGdiDdNotifyFullscreenSpriteUpdate, 0 ) \
@@ -3400,7 +3400,6 @@
     SYSCALL_STUB( NtGdiDdDDIWaitForIdle ) \
     SYSCALL_STUB( NtGdiDdDDIWaitForSynchronizationObject ) \
     SYSCALL_STUB( NtGdiDdDDIWaitForSynchronizationObjectFromGpu ) \
-    SYSCALL_STUB( NtGdiDdDDIWaitForVerticalBlankEvent ) \
     SYSCALL_STUB( NtGdiDdDDIWaitForVerticalBlankEvent2 ) \
     SYSCALL_STUB( NtGdiDdDestroyFullscreenSprite ) \
     SYSCALL_STUB( NtGdiDdNotifyFullscreenSpriteUpdate ) \

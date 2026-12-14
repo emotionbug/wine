@@ -1190,6 +1190,49 @@ static void test_D3DKMTSetVidPnSourceOwner(void)
     ok( status == STATUS_INVALID_PARAMETER, "Got unexpected return code %#lx.\n", status );
 }
 
+static void test_D3DKMTWaitForVerticalBlankEvent(void)
+{
+    D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME open_adapter = {{0}};
+    D3DKMT_WAITFORVERTICALBLANKEVENT wait = {0};
+    D3DKMT_CREATEDEVICE create_device = {0};
+    D3DKMT_DESTROYDEVICE destroy_device;
+    D3DKMT_CLOSEADAPTER close_adapter;
+    NTSTATUS status;
+
+    ok_nt( STATUS_INVALID_PARAMETER, D3DKMTWaitForVerticalBlankEvent( &wait ) );
+    if (!get_primary_adapter_name( open_adapter.DeviceName ))
+    {
+        skip( "No primary display.\n" );
+        return;
+    }
+    status = D3DKMTOpenAdapterFromGdiDisplayName( &open_adapter );
+    ok_nt( STATUS_SUCCESS, status );
+    if (status) return;
+
+    wait.hAdapter = open_adapter.hAdapter;
+    wait.VidPnSourceId = ~0u;
+    ok_nt( STATUS_INVALID_PARAMETER, D3DKMTWaitForVerticalBlankEvent( &wait ) );
+    wait.VidPnSourceId = open_adapter.VidPnSourceId;
+    ok_nt( STATUS_SUCCESS, D3DKMTWaitForVerticalBlankEvent( &wait ) );
+
+    create_device.hAdapter = open_adapter.hAdapter;
+    status = D3DKMTCreateDevice( &create_device );
+    ok_nt( STATUS_SUCCESS, status );
+    if (!status)
+    {
+        wait.hDevice = create_device.hDevice;
+        ok_nt( STATUS_SUCCESS, D3DKMTWaitForVerticalBlankEvent( &wait ) );
+        destroy_device.hDevice = create_device.hDevice;
+        ok_nt( STATUS_SUCCESS, D3DKMTDestroyDevice( &destroy_device ) );
+        ok_nt( STATUS_INVALID_PARAMETER, D3DKMTWaitForVerticalBlankEvent( &wait ) );
+    }
+
+    close_adapter.hAdapter = open_adapter.hAdapter;
+    ok_nt( STATUS_SUCCESS, D3DKMTCloseAdapter( &close_adapter ) );
+    wait.hDevice = 0;
+    ok_nt( STATUS_INVALID_PARAMETER, D3DKMTWaitForVerticalBlankEvent( &wait ) );
+}
+
 static void test_D3DKMTCheckOcclusion(void)
 {
     DISPLAY_DEVICEW display_device = {sizeof(display_device)};
@@ -6846,6 +6889,7 @@ START_TEST( d3dkmt )
     test_D3DKMTDestroyDevice();
     test_D3DKMTCheckVidPnExclusiveOwnership();
     test_D3DKMTSetVidPnSourceOwner();
+    test_D3DKMTWaitForVerticalBlankEvent();
     test_D3DKMTCheckOcclusion();
     test_D3DKMTOpenAdapterFromDeviceName();
     test_D3DKMTQueryAdapterInfo();
