@@ -1236,7 +1236,9 @@ static void test_D3DKMTWaitForVerticalBlankEvent(void)
     wait.VidPnSourceId = ~0u;
     ok_nt( STATUS_INVALID_PARAMETER, D3DKMTWaitForVerticalBlankEvent( &wait ) );
     wait.VidPnSourceId = open_adapter.VidPnSourceId;
-    ok_nt( STATUS_SUCCESS, D3DKMTWaitForVerticalBlankEvent( &wait ) );
+    status = D3DKMTWaitForVerticalBlankEvent( &wait );
+    todo_wine_if( status == STATUS_NOT_SUPPORTED )
+    ok_nt( STATUS_SUCCESS, status );
 
     create_device.hAdapter = open_adapter.hAdapter;
     status = D3DKMTCreateDevice( &create_device );
@@ -1250,7 +1252,9 @@ static void test_D3DKMTWaitForVerticalBlankEvent(void)
         ok_nt( STATUS_INVALID_PARAMETER, D3DKMTWaitForVerticalBlankEvent( &wait ) );
         wait.hAdapter = open_adapter.hAdapter;
         wait.hDevice = create_device.hDevice;
-        ok_nt( STATUS_SUCCESS, D3DKMTWaitForVerticalBlankEvent( &wait ) );
+        status = D3DKMTWaitForVerticalBlankEvent( &wait );
+        todo_wine_if( status == STATUS_NOT_SUPPORTED )
+        ok_nt( STATUS_SUCCESS, status );
         destroy_device.hDevice = create_device.hDevice;
         ok_nt( STATUS_SUCCESS, D3DKMTDestroyDevice( &destroy_device ) );
         ok_nt( STATUS_INVALID_PARAMETER, D3DKMTWaitForVerticalBlankEvent( &wait ) );

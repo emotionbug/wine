@@ -22,16 +22,21 @@
 
 #include "config.h"
 
-#if defined(SONAME_LIBXCB_PRESENT) && defined(HAVE_XRRGETPROVIDERRESOURCES)
+#if defined(HAVE_XRRGETPROVIDERRESOURCES) && (defined(SONAME_LIBXCB_PRESENT) || defined(SONAME_LIBDRM))
 
 #include <dlfcn.h>
 #include <errno.h>
 #include <poll.h>
+#include <sys/socket.h>
+#ifdef SONAME_LIBXCB_PRESENT
 #include <xcb/present.h>
+#endif
+#include "ntstatus.h"
 #include "x11drv.h"
 
-WINE_DEFAULT_DEBUG_CHANNEL(x11drv);
+WINE_DEFAULT_DEBUG_CHANNEL(vblank);
 
+#ifdef SONAME_LIBXCB_PRESENT
 #define XCB_FUNCS \
     X(xcb_connect) \
     X(xcb_connection_has_error) \
@@ -50,74 +55,104 @@ WINE_DEFAULT_DEBUG_CHANNEL(x11drv);
 #define X(f) static typeof(f) *p##f;
 XCB_FUNCS
 #undef X
+#endif
 
 /* Keep completion events separate from both the thread's input queue and
  * other waiters. No Xlib or display configuration lock is held during poll. */
 struct present_wait
 {
+    struct x11drv_vblank_target target;
+    XID output;
+    UINT64 display_serial;
+#ifdef SONAME_LIBXCB_PRESENT
     xcb_connection_t *connection;
     xcb_window_t window;
     xcb_present_event_t event;
-    UINT64 display_serial;
     UINT64 msc;
-    POINTL position;
-    DWORD width, height;
     UINT serial;
-    DWORD last_timeout;
+#endif
 };
 
 static pthread_key_t present_key;
+static BOOL use_drm, available;
+#ifdef SONAME_LIBXCB_PRESENT
 static int present_opcode;
+#endif
 
 static void destroy_wait( void *arg )
 {
     struct present_wait *wait = arg;
+#ifdef SONAME_LIBXCB_PRESENT
     if (wait->connection) pxcb_disconnect( wait->connection );
+#endif
+    if (wait->target.edid) XFree( wait->target.edid );
     free( wait );
 }
 
 static void init_present(void)
 {
     int opcode, event, error;
+#ifdef SONAME_LIBXCB_PRESENT
     void *handle;
+#endif
 
-    /* Xwayland uses a per-window clock, and software X servers can emulate
-     * Present with a single fixed-rate timer unrelated to any output. */
-    if (XQueryExtension( gdi_display, "XWAYLAND", &opcode, &event, &error ) ||
-        !XQueryExtension( gdi_display, "DRI3", &opcode, &event, &error ) ||
-        !XQueryExtension( gdi_display, "Present", &opcode, &event, &error )) return;
+    /* An unmapped window in Xwayland has no compositor presentation clock.
+     * Only a local display can be matched against the host KMS connectors. */
+    if (XQueryExtension( gdi_display, "XWAYLAND", &opcode, &event, &error ))
+    {
+#ifdef SONAME_LIBDRM
+        struct sockaddr_storage addr;
+        socklen_t len = sizeof(addr);
+        if (!getsockname( ConnectionNumber( gdi_display ), (struct sockaddr *)&addr, &len ) &&
+            addr.ss_family == AF_UNIX && !pthread_key_create( &present_key, destroy_wait ))
+            use_drm = available = TRUE;
+#endif
+        return;
+    }
+
+#ifdef SONAME_LIBXCB_PRESENT
+    if (!XQueryExtension( gdi_display, "Present", &opcode, &event, &error )) return;
     if (!(handle = dlopen( SONAME_LIBXCB_PRESENT, RTLD_NOW ))) return;
 #define X(f) if (!(p##f = dlsym( handle, #f ))) goto failed;
     XCB_FUNCS
 #undef X
     if (pthread_key_create( &present_key, destroy_wait )) goto failed;
     present_opcode = opcode;
+    available = TRUE;
     return;
 
 failed:
     dlclose( handle );
+#endif
 }
 
-static struct present_wait *create_wait(void)
+#ifdef SONAME_LIBXCB_PRESENT
+static BOOL create_window( struct present_wait *wait )
 {
     xcb_present_query_version_reply_t *reply;
-    struct present_wait *wait;
-    xcb_connection_t *conn;
+    xcb_connection_t *conn = wait->connection;
+    POINT point = wait->target.point;
 
-    if (!(wait = calloc( 1, sizeof(*wait) ))) return NULL;
-    wait->connection = conn = pxcb_connect( DisplayString( gdi_display ), NULL );
-    if (pxcb_connection_has_error( conn )) goto failed;
-    if (!(reply = pxcb_present_query_version_reply( conn, pxcb_present_query_version( conn, 1, 0 ), NULL )))
-        goto failed;
-    free( reply );
-    if (!pthread_setspecific( present_key, wait )) return wait;
-
-failed:
-    destroy_wait( wait );
-    return NULL;
+    if (!conn)
+    {
+        wait->connection = conn = pxcb_connect( DisplayString( gdi_display ), NULL );
+        if (pxcb_connection_has_error( conn )) return FALSE;
+        if (!(reply = pxcb_present_query_version_reply( conn, pxcb_present_query_version( conn, 1, 0 ), NULL )))
+            return FALSE;
+        free( reply );
+    }
+    /* NotifyMSC can keep the previous CRTC if we just move the drawable. */
+    if (wait->window) pxcb_destroy_window( conn, wait->window );
+    wait->window = pxcb_generate_id( conn );
+    wait->event = pxcb_generate_id( conn );
+    pxcb_create_window( conn, XCB_COPY_FROM_PARENT, wait->window, root_window, point.x, point.y, 1, 1,
+                        0, XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, NULL );
+    pxcb_present_select_input( conn, wait->event, wait->window, XCB_PRESENT_EVENT_MASK_COMPLETE_NOTIFY );
+    wait->msc = 0;
+    return TRUE;
 }
 
-static BOOL wait_for_msc( struct present_wait *wait, UINT rate )
+static BOOL wait_for_msc( struct present_wait *wait )
 {
     xcb_connection_t *conn = wait->connection;
     struct pollfd fd = {.fd = pxcb_get_file_descriptor( conn ), .events = POLLIN};
@@ -127,9 +162,10 @@ static BOOL wait_for_msc( struct present_wait *wait, UINT rate )
     int timeout, ret;
     BOOL match;
 
-    /* The shared tick count can advance by more than a frame between reads. */
+    /* Bound a stalled server, not the refresh period. A VRR display can
+     * take several nominal intervals to produce its next MSC. */
     NtQueryPerformanceCounter( &now, &freq );
-    deadline = now.QuadPart + freq.QuadPart / rate + freq.QuadPart / 1000;
+    deadline = now.QuadPart + freq.QuadPart / 4;
 
     /* A divisor of one requests the next MSC, even if the client missed frames. */
     pxcb_present_notify_msc( conn, wait->window, ++wait->serial, 0, 1, 0 );
@@ -171,61 +207,53 @@ static BOOL wait_for_msc( struct present_wait *wait, UINT rate )
         if (ret < 0 || !(fd.revents & POLLIN)) return FALSE;
     }
 
-    /* Some servers stop advancing the MSC when the output is idle. We
-     * already waited a refresh interval, so don't sleep a second time. */
     TRACE( "Timed out waiting for MSC on window %x.\n", wait->window );
-    pxcb_disconnect( conn );
-    wait->connection = NULL;
-    wait->last_timeout = NtGetTickCount();
-    return TRUE;
+    return FALSE;
 }
+#endif
 
-BOOL X11DRV_WaitForVerticalBlank( const DEVMODEW *mode, UINT64 serial )
+NTSTATUS X11DRV_WaitForVerticalBlank( const char *name, const DEVMODEW *mode, UINT64 serial )
 {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     struct present_wait *wait;
-    xcb_connection_t *conn;
-    BOOL same_output;
-    POINT point;
+    struct x11drv_vblank_target *target;
+    char *end;
+    XID output = strtoul( name, &end, 16 );
 
+    if (!output || *end) return STATUS_NOT_SUPPORTED;
     pthread_once( &once, init_present );
-    if (!present_opcode) return FALSE;
-    wait = pthread_getspecific( present_key );
-    same_output = wait && wait->window && wait->display_serial == serial &&
-                  wait->position.x == mode->dmPosition.x && wait->position.y == mode->dmPosition.y &&
-                  wait->width == mode->dmPelsWidth && wait->height == mode->dmPelsHeight;
-    if (wait && !wait->connection)
+    if (!available) return STATUS_NOT_SUPPORTED;
+    if (!(wait = pthread_getspecific( present_key )))
     {
-        /* Don't enqueue more requests on a stalled clock. */
-        if (same_output && NtGetTickCount() - wait->last_timeout < 1000) return FALSE;
-        if (pthread_setspecific( present_key, NULL )) return FALSE;
-        destroy_wait( wait );
-        wait = NULL;
-        same_output = FALSE;
+        if (!(wait = calloc( 1, sizeof(*wait) ))) return STATUS_NO_MEMORY;
+        if (pthread_setspecific( present_key, wait ))
+        {
+            free( wait );
+            return STATUS_NO_MEMORY;
+        }
     }
-    if (!same_output && !xrandr_get_present_point( mode, &point )) return FALSE;
-    if (!wait && !(wait = create_wait())) return FALSE;
-    conn = wait->connection;
-    if (!same_output)
+
+    target = &wait->target;
+    if (wait->output != output || wait->display_serial != serial)
     {
-        /* NotifyMSC can retain a window's previous CRTC. Recreate the unmapped
-         * drawable instead of moving it when the output changes. */
-        if (wait->window) pxcb_destroy_window( conn, wait->window );
-        wait->window = pxcb_generate_id( conn );
-        wait->event = pxcb_generate_id( conn );
-        pxcb_create_window( conn, XCB_COPY_FROM_PARENT, wait->window, root_window, point.x, point.y, 1, 1,
-                            0, XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, NULL );
-        pxcb_present_select_input( conn, wait->event, wait->window, XCB_PRESENT_EVENT_MASK_COMPLETE_NOTIFY );
-        wait->msc = 0;
-        wait->position = mode->dmPosition;
-        wait->width = mode->dmPelsWidth;
-        wait->height = mode->dmPelsHeight;
+        if (target->edid) XFree( target->edid );
+        memset( target, 0, sizeof(*target) );
+        wait->output = None;
+        if (!xrandr_get_vblank_target( output, use_drm, target )) return STATUS_NOT_SUPPORTED;
+#ifdef SONAME_LIBXCB_PRESENT
+        if (!use_drm && !create_window( wait )) goto failed;
+#endif
+        wait->output = output;
         wait->display_serial = serial;
     }
-    if (wait_for_msc( wait, mode->dmDisplayFrequency )) return TRUE;
-
+    if (use_drm) return wait_for_drm_vblank( target->connector, target->edid, target->edid_len, mode, serial );
+#ifdef SONAME_LIBXCB_PRESENT
+    if (wait_for_msc( wait )) return STATUS_SUCCESS;
+failed:
+    /* Discard outstanding requests and their completions on a stalled clock. */
     if (!pthread_setspecific( present_key, NULL )) destroy_wait( wait );
-    return FALSE;
+#endif
+    return STATUS_DEVICE_NOT_READY;
 }
 
 #endif

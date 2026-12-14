@@ -649,6 +649,8 @@ SDL2_LIBS
 SDL2_CFLAGS
 UDEV_LIBS
 UDEV_CFLAGS
+DRM_LIBS
+DRM_CFLAGS
 OSS4_LIBS
 OSS4_CFLAGS
 ALSA_CFLAGS
@@ -944,6 +946,7 @@ with_capi
 with_coreaudio
 with_cups
 with_dbus
+with_drm
 with_ffmpeg
 with_fontconfig
 with_freetype
@@ -2013,6 +2016,8 @@ GSTREAMER_CFLAGS
 GSTREAMER_LIBS
 ALSA_CFLAGS
 ALSA_LIBS
+DRM_CFLAGS
+DRM_LIBS
 UDEV_CFLAGS
 UDEV_LIBS
 SDL2_CFLAGS
@@ -2679,6 +2684,7 @@ Optional Packages:
   --without-coreaudio     do not use the CoreAudio sound support
   --without-cups          do not use CUPS
   --without-dbus          do not use DBus (dynamic device support)
+  --without-drm           do not use DRM display events
   --without-ffmpeg        do not use the FFmpeg library
   --without-fontconfig    do not use fontconfig
   --without-freetype      do not use the FreeType library
@@ -2924,6 +2930,8 @@ Some influential environment variables:
               gstreamer-audio-1.0 gstreamer-tag-1.0, overriding pkg-config
   ALSA_CFLAGS C compiler flags for alsa, overriding pkg-config
   ALSA_LIBS   Linker flags for alsa, overriding pkg-config
+  DRM_CFLAGS  C compiler flags for libdrm, overriding pkg-config
+  DRM_LIBS    Linker flags for libdrm, overriding pkg-config
   UDEV_CFLAGS C compiler flags for libudev, overriding pkg-config
   UDEV_LIBS   Linker flags for libudev, overriding pkg-config
   SDL2_CFLAGS C compiler flags for sdl2, overriding pkg-config
@@ -4383,6 +4391,13 @@ fi
 if test ${with_dbus+y}
 then :
   withval=$with_dbus;
+fi
+
+
+# Check whether --with-drm was given.
+if test ${with_drm+y}
+then :
+  withval=$with_drm;
 fi
 
 
@@ -18925,6 +18940,144 @@ esac
 enable_wineoss_drv=${enable_wineoss_drv:-no}
 fi
 
+case $host_os in
+  linux*)
+    if test "x$with_drm" != "xno"
+    then
+        rm -f conftest.err
+if ${DRM_CFLAGS:+false} :
+then :
+  if test ${PKG_CONFIG+y}
+then :
+  DRM_CFLAGS=`$PKG_CONFIG --cflags libdrm 2>conftest.err`
+fi
+fi
+
+if ${DRM_LIBS:+false} :
+then :
+  if test ${PKG_CONFIG+y}
+then :
+  DRM_LIBS=`$PKG_CONFIG --libs libdrm 2>/dev/null`
+fi
+fi
+
+DRM_LIBS=${DRM_LIBS:-"-ldrm"}
+printf '%s\n' "$as_me:${as_lineno-$LINENO}: libdrm cflags: $DRM_CFLAGS" >&5
+printf '%s\n' "$as_me:${as_lineno-$LINENO}: libdrm libs: $DRM_LIBS" >&5
+if test -s conftest.err; then
+     printf %s "$as_me:${as_lineno-$LINENO}: libdrm errors: " >&5
+     cat conftest.err >&5
+fi
+rm -f conftest.err
+if test -n "$DRM_CFLAGS$DRM_LIBS"
+then :
+  ac_save_pkg_CPPFLAGS=$CPPFLAGS
+ac_save_pkg_LIBS=$LIBS
+CPPFLAGS="$CPPFLAGS $DRM_CFLAGS"
+LIBS="$DRM_LIBS $LIBS"
+cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+#include <xf86drm.h>
+#include <xf86drmMode.h>
+int
+main (void)
+{
+struct drm_event_crtc_sequence event;
+(void)drmCrtcQueueSequence;
+(void)drmModeGetConnectorTypeName;
+(void)event;
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_compile "$LINENO"
+then :
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for -ldrm" >&5
+printf %s "checking for -ldrm... " >&6; }
+if test ${ac_cv_lib_soname_drm+y}
+then :
+  printf %s "(cached) " >&6
+else case e in #(
+  e) ac_check_soname_save_LIBS=$LIBS
+LIBS="-ldrm  $LIBS"
+  cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+
+/* Override any GCC internal prototype to avoid an error.
+   Use char because int might match the return type of a GCC
+   builtin and then its argument prototype would still apply.
+   The 'extern "C"' is for builds by C++ compilers;
+   although this is not generally supported in C code supporting it here
+   has little cost and some practical benefit (sr 110532).  */
+#ifdef __cplusplus
+extern "C"
+#endif
+char drmModeGetConnectorTypeName (void);
+int
+main (void)
+{
+return drmModeGetConnectorTypeName ();
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_link "$LINENO"
+then :
+  case "$LIBEXT" in
+    dll) ac_cv_lib_soname_drm=`$ac_cv_path_LDD conftest.exe | grep "drm" | sed -e "s/dll.*/dll/"';2,$d'` ;;
+    dylib) ac_cv_lib_soname_drm=`$OTOOL -L conftest$ac_exeext | grep "libdrm\\.[0-9A-Za-z.]*dylib" | sed -e "s/^.*\/\(libdrm\.[0-9A-Za-z.]*dylib\).*$/\1/"';2,$d'` ;;
+    *) ac_cv_lib_soname_drm=`$READELF -d conftest$ac_exeext | grep "NEEDED.*libdrm\\.$LIBEXT" | sed -e "s/^.*\\[\\(libdrm\\.$LIBEXT[^	 ]*\\)\\].*$/\1/"';2,$d'`
+       if ${ac_cv_lib_soname_drm:+false} :
+then :
+  ac_cv_lib_soname_drm=`$LDD conftest$ac_exeext | grep "libdrm\\.$LIBEXT" | sed -e "s/^.*\(libdrm\.$LIBEXT[^	 ]*\).*$/\1/"';2,$d'`
+fi ;;
+  esac
+else case e in #(
+  e) ac_cv_lib_soname_drm= ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam \
+    conftest$ac_exeext conftest.$ac_ext
+  LIBS=$ac_check_soname_save_LIBS ;;
+esac
+fi
+if ${ac_cv_lib_soname_drm:+false} :
+then :
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: not found" >&5
+printf '%s\n' "not found" >&6; }
+       DRM_CFLAGS=""
+else case e in #(
+  e) { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_cv_lib_soname_drm" >&5
+printf '%s\n' "$ac_cv_lib_soname_drm" >&6; }
+
+printf '%s\n' "#define SONAME_LIBDRM \"$ac_cv_lib_soname_drm\"" >>confdefs.h
+
+        ;;
+esac
+fi
+else case e in #(
+  e) DRM_CFLAGS="" ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext
+CPPFLAGS=$ac_save_pkg_CPPFLAGS
+LIBS=$ac_save_pkg_LIBS
+fi
+
+    fi
+    if test "x$ac_cv_lib_soname_drm" = x
+then :
+  case "x$with_drm" in
+  x)   as_fn_append wine_notices "|libdrm ${notice_platform}development files not found, DRM display events won't be supported." ;;
+  xno) ;;
+  *)   as_fn_error $? "libdrm ${notice_platform}development files not found, DRM display events won't be supported.
+This is an error since --with-drm was requested." "$LINENO" 5 ;;
+esac
+
+fi
+    ;;
+esac
+
 if test "x$with_udev" != "xno"
 then
     rm -f conftest.err
@@ -24421,6 +24574,8 @@ ALSA_LIBS = $ALSA_LIBS
 ALSA_CFLAGS = $ALSA_CFLAGS
 OSS4_CFLAGS = $OSS4_CFLAGS
 OSS4_LIBS = $OSS4_LIBS
+DRM_CFLAGS = $DRM_CFLAGS
+DRM_LIBS = $DRM_LIBS
 UDEV_CFLAGS = $UDEV_CFLAGS
 UDEV_LIBS = $UDEV_LIBS
 SDL2_CFLAGS = $SDL2_CFLAGS

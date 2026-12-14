@@ -752,9 +752,9 @@ static UINT nulldrv_UpdateDisplayDevices( const struct gdi_device_manager *manag
     return STATUS_NOT_IMPLEMENTED;
 }
 
-static BOOL nulldrv_WaitForVerticalBlank( const DEVMODEW *mode, UINT64 serial )
+static NTSTATUS nulldrv_WaitForVerticalBlank( const char *name, const DEVMODEW *mode, UINT64 serial )
 {
-    return FALSE;
+    return STATUS_NOT_SUPPORTED;
 }
 
 static BOOL nulldrv_CreateDesktop( const WCHAR *name, UINT width, UINT height )

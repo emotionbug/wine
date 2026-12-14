@@ -732,6 +732,9 @@
 /* Define to the soname of the libdbus-1 library. */
 #undef SONAME_LIBDBUS_1
 
+/* Define to the soname of the libdrm library. */
+#undef SONAME_LIBDRM
+
 /* Define to the soname of the libEGL library. */
 #undef SONAME_LIBEGL
 

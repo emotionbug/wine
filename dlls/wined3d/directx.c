@@ -127,6 +127,8 @@ HRESULT CDECL wined3d_output_wait_for_vblank(const struct wined3d_output *output
     desc.VidPnSourceId = output->vidpn_source_id;
     if (!(status = D3DKMTWaitForVerticalBlankEvent(&desc)))
         return S_OK;
+    if (status == STATUS_NOT_SUPPORTED)
+        return DXGI_ERROR_UNSUPPORTED;
     if (status == STATUS_DEVICE_REMOVED)
         return DXGI_ERROR_DEVICE_REMOVED;
 

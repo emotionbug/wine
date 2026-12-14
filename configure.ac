@@ -31,6 +31,7 @@ AC_ARG_WITH(capi,      AS_HELP_STRING([--without-capi],[do not use CAPI (ISDN su
 AC_ARG_WITH(coreaudio, AS_HELP_STRING([--without-coreaudio],[do not use the CoreAudio sound support]))
 AC_ARG_WITH(cups,      AS_HELP_STRING([--without-cups],[do not use CUPS]))
 AC_ARG_WITH(dbus,      AS_HELP_STRING([--without-dbus],[do not use DBus (dynamic device support)]))
+AC_ARG_WITH(drm,       AS_HELP_STRING([--without-drm],[do not use DRM display events]))
 AC_ARG_WITH(ffmpeg,    AS_HELP_STRING([--without-ffmpeg],[do not use the FFmpeg library]))
 AC_ARG_WITH(fontconfig,AS_HELP_STRING([--without-fontconfig],[do not use fontconfig]))
 AC_ARG_WITH(freetype,  AS_HELP_STRING([--without-freetype],[do not use the FreeType library]))
@@ -1826,6 +1827,25 @@ fi
 WINE_NOTICE_WITH(oss,[test "x$ac_cv_member_oss_sysinfo_numaudioengines" != xyes],
                  [OSS sound system found but too old (OSSv4 needed), OSS won't be supported.],
                  [enable_wineoss_drv])
+
+dnl **** Check for DRM display events ****
+case $host_os in
+  linux*)
+    if test "x$with_drm" != "xno"
+    then
+        WINE_PACKAGE_FLAGS(DRM,[libdrm],[-ldrm],,,
+            [AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[#include <xf86drm.h>
+#include <xf86drmMode.h>]], [[struct drm_event_crtc_sequence event;
+(void)drmCrtcQueueSequence;
+(void)drmModeGetConnectorTypeName;
+(void)event;]])],
+                [WINE_CHECK_SONAME(drm,drmModeGetConnectorTypeName,,[DRM_CFLAGS=""])],
+                [DRM_CFLAGS=""])])
+    fi
+    WINE_NOTICE_WITH(drm,[test "x$ac_cv_lib_soname_drm" = x],
+                     [libdrm ${notice_platform}development files not found, DRM display events won't be supported.])
+    ;;
+esac
 
 dnl **** Check for libudev ****
 if test "x$with_udev" != "xno"

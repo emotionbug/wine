@@ -69,7 +69,18 @@ export WINEPREFIX="$RUNNER_TEMP/wine-$SOURCE" WINEDEBUG=err+all
 export WINEDLLOVERRIDES='mscoree,mshtml,winemenubuilder.exe=d'
 trap './server/wineserver -k || :' EXIT
 ./wine wineboot.exe -i > wineboot.log 2>&1 || { tail -60 wineboot.log; exit 1; }
-./wine ../probe.exe "$SOURCE" "$driver" 2>&1 | tee probe.log
+WINEDEBUG=err+all,trace+vblank ./wine ../probe.exe "$SOURCE" "$driver" 2>&1 | tee probe.log
+if [[ $SOURCE == candidate ]]; then
+    # One direct KMT request and five DXGI requests must each observe an event.
+    if [[ $driver == winemac.drv ]]; then
+        event='reached host time'
+    else
+        event='reached MSC'
+    fi
+    count=$(grep -c "trace:vblank:.*$event" probe.log || :)
+    echo "$count display events ($event)"
+    [[ $count -ge 6 ]]
+fi
 if grep -F 'Wine cannot find the FreeType font library' wineboot.log probe.log; then
     exit 1
 fi

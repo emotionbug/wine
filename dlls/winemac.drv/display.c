@@ -26,7 +26,12 @@
 #include "config.h"
 #include "macdrv.h"
 
+#include <CoreVideo/CoreVideo.h>
+#include <dispatch/dispatch.h>
+#include <sys/time.h>
+
 WINE_DEFAULT_DEBUG_CHANNEL(display);
+WINE_DECLARE_DEBUG_CHANNEL(vblank);
 
 #define NEXT_DEVMODEW(mode) ((DEVMODEW *)((char *)((mode) + 1) + (mode)->dmDriverExtra))
 
@@ -899,6 +904,181 @@ static void display_get_current_mode(struct macdrv_monitor *monitor, DEVMODEW *d
 
     CFRelease(display_mode);
 }
+
+/* Unlike NSScreen's display link, Core Video drives a dedicated callback
+ * thread, independent of the Cocoa run loop and of any application window. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+
+struct display_link
+{
+    struct list entry;
+    CGDirectDisplayID display;
+    CVDisplayLinkRef link;
+    pthread_cond_t cond;
+    uint64_t host_time;
+    unsigned int waiters;
+    bool idle;
+    NTSTATUS status;
+};
+
+static struct list display_links = LIST_INIT(display_links);
+static pthread_mutex_t display_links_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void invalidate_display_link(struct display_link *clock, NTSTATUS status)
+{
+    clock->status = status;
+    pthread_cond_broadcast(&clock->cond);
+}
+
+void macdrv_invalidate_display_links(CGDirectDisplayID display)
+{
+    struct display_link *clock;
+
+    pthread_mutex_lock(&display_links_mutex);
+    LIST_FOR_EACH_ENTRY(clock, &display_links, struct display_link, entry)
+        if (!display || clock->display == display)
+            invalidate_display_link(clock, STATUS_DEVICE_NOT_READY);
+    pthread_mutex_unlock(&display_links_mutex);
+}
+
+static CVReturn display_link_callback(CVDisplayLinkRef link, const CVTimeStamp *now, const CVTimeStamp *output,
+                                      CVOptionFlags flags, CVOptionFlags *out_flags, void *context)
+{
+    struct display_link *clock;
+
+    if (!(now->flags & kCVTimeStampHostTimeValid)) return kCVReturnSuccess;
+
+    pthread_mutex_lock(&display_links_mutex);
+    LIST_FOR_EACH_ENTRY(clock, &display_links, struct display_link, entry)
+    {
+        if (clock->link != link) continue;
+        clock->host_time = now->hostTime;
+        if (clock->waiters) pthread_cond_broadcast(&clock->cond);
+        break;
+    }
+    pthread_mutex_unlock(&display_links_mutex);
+    return kCVReturnSuccess;
+}
+
+/* Keep the link between consecutive waits, but don't leave a high-priority
+ * callback running indefinitely after the last user goes away. Never call
+ * Core Video with the callback mutex held, particularly when stopping. */
+static void check_display_link(void *arg)
+{
+    struct display_link *clock = arg;
+
+    pthread_mutex_lock(&display_links_mutex);
+    if (clock->waiters || (!clock->idle && !clock->status))
+    {
+        clock->idle = !clock->waiters;
+        pthread_mutex_unlock(&display_links_mutex);
+        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+                         dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), clock, check_display_link);
+        return;
+    }
+    list_remove(&clock->entry);
+    pthread_mutex_unlock(&display_links_mutex);
+
+    if (clock->link)
+    {
+        CVDisplayLinkStop(clock->link);
+        CVDisplayLinkRelease(clock->link);
+    }
+    pthread_cond_destroy(&clock->cond);
+    free(clock);
+}
+
+static void start_display_link(void *arg)
+{
+    struct display_link *clock = arg;
+    CGDirectDisplayID display = clock->display;
+    CVDisplayLinkRef link = NULL;
+    NTSTATUS status = STATUS_DEVICE_NOT_READY;
+
+    if (CGDisplayIsActive(display) && !CGDisplayIsAsleep(display))
+    {
+        if (CVDisplayLinkCreateWithCGDisplay(display, &link) != kCVReturnSuccess)
+            status = STATUS_NOT_SUPPORTED;
+        else if (CVDisplayLinkSetOutputCallback(link, display_link_callback, NULL) == kCVReturnSuccess &&
+                 CVDisplayLinkStart(link) == kCVReturnSuccess)
+            status = STATUS_SUCCESS;
+        else
+        {
+            CVDisplayLinkRelease(link);
+            link = NULL;
+        }
+    }
+
+    pthread_mutex_lock(&display_links_mutex);
+    clock->link = link;
+    if (status && !clock->status) invalidate_display_link(clock, status);
+    pthread_mutex_unlock(&display_links_mutex);
+    check_display_link(clock);
+}
+
+/***********************************************************************
+ *              WaitForVerticalBlank (MACDRV.@)
+ */
+NTSTATUS macdrv_WaitForVerticalBlank(const char *name, const DEVMODEW *mode, UINT64 serial)
+{
+    uint64_t start = CVGetCurrentHostTime();
+    struct display_link *clock;
+    struct timespec deadline;
+    struct timeval now;
+    unsigned long display;
+    NTSTATUS status;
+    char *end;
+
+    display = strtoul(name, &end, 16);
+    if (!display || display > UINT32_MAX || *end) return STATUS_NOT_SUPPORTED;
+
+    gettimeofday(&now, NULL);
+    deadline.tv_sec = now.tv_sec + 1;
+    deadline.tv_nsec = now.tv_usec * 1000;
+
+    pthread_mutex_lock(&display_links_mutex);
+    LIST_FOR_EACH_ENTRY(clock, &display_links, struct display_link, entry)
+        if (clock->display == display && !clock->status) goto found;
+
+    if (!(clock = calloc(1, sizeof(*clock))) || pthread_cond_init(&clock->cond, NULL))
+    {
+        free(clock);
+        pthread_mutex_unlock(&display_links_mutex);
+        return STATUS_DEVICE_NOT_READY;
+    }
+    clock->display = display;
+    list_add_head(&display_links, &clock->entry);
+    dispatch_async_f(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), clock, start_display_link);
+
+found:
+    clock->waiters++;
+    clock->idle = false;
+    /* Check the callback's sample time, not the predicted output time. A
+     * callback already in flight at entry must not satisfy this wait. */
+    while (!clock->status && clock->host_time <= start)
+    {
+        if (pthread_cond_timedwait(&clock->cond, &display_links_mutex, &deadline))
+            invalidate_display_link(clock, STATUS_DEVICE_NOT_READY);
+    }
+    if (!clock->status)
+    {
+        bool ready;
+
+        pthread_mutex_unlock(&display_links_mutex);
+        ready = CGDisplayIsActive(display) && !CGDisplayIsAsleep(display) &&
+                CVDisplayLinkIsRunning(clock->link) && CVDisplayLinkGetCurrentCGDisplay(clock->link) == display;
+        pthread_mutex_lock(&display_links_mutex);
+        if (!ready) invalidate_display_link(clock, STATUS_DEVICE_NOT_READY);
+    }
+    status = clock->status;
+    if (!status) TRACE_(vblank)("Display %lx reached host time %s.\n", display, wine_dbgstr_longlong(clock->host_time));
+    clock->waiters--;
+    pthread_mutex_unlock(&display_links_mutex);
+    return status;
+}
+
+#pragma clang diagnostic pop
 
 /***********************************************************************
  *              GetDeviceGammaRamp (MACDRV.@)

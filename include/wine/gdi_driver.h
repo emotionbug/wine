@@ -413,7 +413,7 @@ struct user_driver_funcs
     /* display modes */
     LONG    (*pChangeDisplaySettings)(LPDEVMODEW,LPCWSTR,HWND,DWORD,LPVOID);
     UINT    (*pUpdateDisplayDevices)(const struct gdi_device_manager *,void*);
-    BOOL    (*pWaitForVerticalBlank)(const DEVMODEW *,UINT64);
+    NTSTATUS (*pWaitForVerticalBlank)(const char *,const DEVMODEW *,UINT64);
     /* windowing functions */
     BOOL    (*pCreateDesktop)(const WCHAR *,UINT,UINT);
     BOOL    (*pCreateWindow)(HWND);
@@ -457,6 +457,8 @@ struct user_driver_funcs
     void    (*pThreadDetach)(void);
 };
 
+W32KAPI NTSTATUS wait_for_drm_vblank( const char *connector, const unsigned char *edid, unsigned int edid_len,
+                                      const DEVMODEW *mode, UINT64 serial );
 W32KAPI void __wine_set_user_driver( const struct user_driver_funcs *funcs, UINT version );
 
 #endif /* __WINE_WINE_GDI_DRIVER_H */

@@ -6028,6 +6028,7 @@ static void test_output_desc(void)
             if (desc.AttachedToDesktop)
             {
                 hr = IDXGIOutput_WaitForVBlank(output);
+                todo_wine_if (hr == DXGI_ERROR_UNSUPPORTED)
                 ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
             }
 

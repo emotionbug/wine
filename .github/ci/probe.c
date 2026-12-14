@@ -118,11 +118,68 @@ static void rich_edit(HWND parent)
     ImmDestroyContext(himc);
 }
 
+/* The MinGW headers on the hosted runner don't include d3dkmthk.h. */
+struct open_adapter
+{
+    WCHAR device_name[32];
+    UINT adapter;
+    LUID luid;
+    UINT source;
+};
+
+struct wait_vblank
+{
+    UINT adapter, device, source;
+};
+
+static void video_source(const WCHAR *device_name)
+{
+    HMODULE gdi = GetModuleHandleA("gdi32.dll");
+    LONG (WINAPI *open_display)(struct open_adapter *) = (void *)GetProcAddress(gdi, "D3DKMTOpenAdapterFromGdiDisplayName");
+    LONG (WINAPI *wait_display)(struct wait_vblank *) = (void *)GetProcAddress(gdi, "D3DKMTWaitForVerticalBlankEvent");
+    LONG (WINAPI *close_display)(UINT *) = (void *)GetProcAddress(gdi, "D3DKMTCloseAdapter");
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME name = {{DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(name)}};
+    struct open_adapter open = {0};
+    struct wait_vblank wait;
+    LONG status;
+
+    if (!open_display || !close_display)
+    {
+        check("KMT adapter exports", 0);
+        return;
+    }
+    lstrcpynW(open.device_name, device_name, ARRAYSIZE(open.device_name));
+    status = open_display(&open);
+    check("open output adapter", !status);
+    if (status) return;
+    name.header.adapterId = open.luid;
+    name.header.id = open.source;
+    status = DisplayConfigGetDeviceInfo(&name.header);
+    printf("adapter %08lx:%08lx source %u: %#lx\n", open.luid.HighPart, open.luid.LowPart, open.source, status);
+    check("VidPN source round-trip", !status && !lstrcmpiW(name.viewGdiDeviceName, device_name));
+    if (wait_display)
+    {
+        wait.adapter = open.adapter;
+        wait.device = 0;
+        wait.source = open.source;
+        status = wait_display(&wait);
+        printf("KMT wait without device: %#lx\n", status);
+        check("KMT wait without device", !status);
+        wait.source = ~0u;
+        status = wait_display(&wait);
+        printf("KMT invalid source: %#lx\n", status);
+        check("reject invalid VidPN source", status == (LONG)0xc000000d);
+    }
+    else check("KMT wait export", 0);
+    check("close output adapter", !close_display(&open.adapter));
+}
+
 static void vblank(void)
 {
     IDXGIFactory *factory;
     IDXGIAdapter *adapter;
     IDXGIOutput *output;
+    DXGI_OUTPUT_DESC desc;
     LARGE_INTEGER start, end, freq;
     HRESULT hr;
     int i;
@@ -145,6 +202,9 @@ static void vblank(void)
         else check("DXGI output", 0);
         return;
     }
+    hr = IDXGIOutput_GetDesc(output, &desc);
+    check("DXGI output on desktop", SUCCEEDED(hr) && desc.AttachedToDesktop);
+    if (SUCCEEDED(hr) && desc.AttachedToDesktop) video_source(desc.DeviceName);
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&start);
     for (i = 0; i < 5; ++i)
