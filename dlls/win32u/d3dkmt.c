@@ -962,6 +962,7 @@ NTSTATUS WINAPI NtGdiDdDDICreateDevice( D3DKMT_CREATEDEVICE *desc )
 {
     struct d3dkmt_device *device;
     const LUID *adapter_luid;
+    D3DKMT_HANDLE handle;
     LUID luid;
     NTSTATUS status;
 
@@ -970,8 +971,9 @@ NTSTATUS WINAPI NtGdiDdDDICreateDevice( D3DKMT_CREATEDEVICE *desc )
     if (!desc) return STATUS_INVALID_PARAMETER;
     if (desc->Flags.LegacyMode || desc->Flags.RequestVSync || desc->Flags.DisableGpuTimeout) FIXME( "Flags unsupported.\n" );
 
+    handle = desc->hAdapter;
     pthread_mutex_lock( &d3dkmt_lock );
-    if (!(adapter_luid = get_adapter_luid( desc->hAdapter )))
+    if (!(adapter_luid = get_adapter_luid( handle )))
     {
         pthread_mutex_unlock( &d3dkmt_lock );
         return STATUS_INVALID_PARAMETER;
@@ -1004,14 +1006,16 @@ static void release_vidpn_sources( D3DKMT_HANDLE device )
 NTSTATUS WINAPI NtGdiDdDDIDestroyDevice( const D3DKMT_DESTROYDEVICE *desc )
 {
     struct d3dkmt_object *object;
+    D3DKMT_HANDLE handle;
 
     TRACE( "(%p)\n", desc );
 
     if (!desc) return STATUS_INVALID_PARAMETER;
+    handle = desc->hDevice;
 
     /* Don't let another thread take ownership again before the handle is removed. */
     pthread_mutex_lock( &d3dkmt_lock );
-    if ((object = get_d3dkmt_object_locked( desc->hDevice, D3DKMT_DEVICE )))
+    if ((object = get_d3dkmt_object_locked( handle, D3DKMT_DEVICE )))
     {
         release_vidpn_sources( object->local );
         free_object_handle_locked( object );
@@ -1152,17 +1156,19 @@ NTSTATUS WINAPI NtGdiDdDDISetQueuedLimit( D3DKMT_SETQUEUEDLIMIT *desc )
 NTSTATUS WINAPI NtGdiDdDDISetVidPnSourceOwner( const D3DKMT_SETVIDPNSOURCEOWNER *desc )
 {
     struct d3dkmt_vidpn_source *source;
+    D3DKMT_HANDLE device;
     const LUID *luid;
     BOOL found;
     UINT i;
 
     TRACE( "(%p)\n", desc );
 
-    if (!desc || !desc->hDevice || (desc->VidPnSourceCount && (!desc->pType || !desc->pVidPnSourceId)))
+    if (!desc || (desc->VidPnSourceCount && (!desc->pType || !desc->pVidPnSourceId)))
         return STATUS_INVALID_PARAMETER;
 
+    device = desc->hDevice;
     pthread_mutex_lock( &d3dkmt_lock );
-    if (!(luid = get_device_luid( desc->hDevice )))
+    if (!(luid = get_device_luid( device )))
     {
         pthread_mutex_unlock( &d3dkmt_lock );
         return STATUS_INVALID_PARAMETER;
@@ -1176,7 +1182,7 @@ NTSTATUS WINAPI NtGdiDdDDISetVidPnSourceOwner( const D3DKMT_SETVIDPNSOURCEOWNER 
             if (source->id == desc->pVidPnSourceId[i] && !memcmp( &source->luid, luid, sizeof(*luid) ))
             {
                 /* Same device */
-                if (source->device == desc->hDevice)
+                if (source->device == device)
                 {
                     if ((source->type == D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE &&
                          (desc->pType[i] == D3DKMT_VIDPNSOURCEOWNER_SHARED ||
@@ -1221,7 +1227,7 @@ NTSTATUS WINAPI NtGdiDdDDISetVidPnSourceOwner( const D3DKMT_SETVIDPNSOURCEOWNER 
     /* Remove owner */
     if (!desc->VidPnSourceCount && !desc->pType && !desc->pVidPnSourceId)
     {
-        release_vidpn_sources( desc->hDevice );
+        release_vidpn_sources( device );
         pthread_mutex_unlock( &d3dkmt_lock );
         return STATUS_SUCCESS;
     }
@@ -1232,7 +1238,7 @@ NTSTATUS WINAPI NtGdiDdDDISetVidPnSourceOwner( const D3DKMT_SETVIDPNSOURCEOWNER 
         found = FALSE;
         LIST_FOR_EACH_ENTRY( source, &d3dkmt_vidpn_sources, struct d3dkmt_vidpn_source, entry )
         {
-            if (source->device == desc->hDevice && source->id == desc->pVidPnSourceId[i])
+            if (source->device == device && source->id == desc->pVidPnSourceId[i])
             {
                 found = TRUE;
                 break;
@@ -1252,7 +1258,7 @@ NTSTATUS WINAPI NtGdiDdDDISetVidPnSourceOwner( const D3DKMT_SETVIDPNSOURCEOWNER 
             source->luid = *luid;
             source->id = desc->pVidPnSourceId[i];
             source->type = desc->pType[i];
-            source->device = desc->hDevice;
+            source->device = device;
             list_add_tail( &d3dkmt_vidpn_sources, &source->entry );
         }
     }
@@ -1273,14 +1279,16 @@ NTSTATUS WINAPI NtGdiDdDDICheckOcclusion( const D3DKMT_CHECKOCCLUSION *desc )
 NTSTATUS WINAPI NtGdiDdDDICheckVidPnExclusiveOwnership( const D3DKMT_CHECKVIDPNEXCLUSIVEOWNERSHIP *desc )
 {
     struct d3dkmt_vidpn_source *source;
+    D3DKMT_CHECKVIDPNEXCLUSIVEOWNERSHIP check;
     const LUID *luid;
 
     TRACE( "(%p)\n", desc );
 
-    if (!desc || !desc->hAdapter) return STATUS_INVALID_PARAMETER;
+    if (!desc) return STATUS_INVALID_PARAMETER;
+    check = *desc;
 
     pthread_mutex_lock( &d3dkmt_lock );
-    if (!(luid = get_adapter_luid( desc->hAdapter )))
+    if (!(luid = get_adapter_luid( check.hAdapter )))
     {
         pthread_mutex_unlock( &d3dkmt_lock );
         return STATUS_INVALID_PARAMETER;
@@ -1288,7 +1296,7 @@ NTSTATUS WINAPI NtGdiDdDDICheckVidPnExclusiveOwnership( const D3DKMT_CHECKVIDPNE
 
     LIST_FOR_EACH_ENTRY( source, &d3dkmt_vidpn_sources, struct d3dkmt_vidpn_source, entry )
     {
-        if (source->id == desc->VidPnSourceId && !memcmp( &source->luid, luid, sizeof(*luid) ) &&
+        if (source->id == check.VidPnSourceId && !memcmp( &source->luid, luid, sizeof(*luid) ) &&
             source->type == D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE)
         {
             pthread_mutex_unlock( &d3dkmt_lock );
@@ -1305,15 +1313,17 @@ NTSTATUS WINAPI NtGdiDdDDICheckVidPnExclusiveOwnership( const D3DKMT_CHECKVIDPNE
  */
 NTSTATUS WINAPI NtGdiDdDDIWaitForVerticalBlankEvent( const D3DKMT_WAITFORVERTICALBLANKEVENT *desc )
 {
+    D3DKMT_WAITFORVERTICALBLANKEVENT wait;
     const LUID *adapter, *device;
     LUID luid;
 
     if (!desc) return STATUS_INVALID_PARAMETER;
-    TRACE( "adapter %#x, device %#x, source %u\n", desc->hAdapter, desc->hDevice, desc->VidPnSourceId );
+    wait = *desc;
+    TRACE( "adapter %#x, device %#x, source %u\n", wait.hAdapter, wait.hDevice, wait.VidPnSourceId );
 
     pthread_mutex_lock( &d3dkmt_lock );
-    if (!(adapter = get_adapter_luid( desc->hAdapter )) ||
-        (desc->hDevice && (!(device = get_device_luid( desc->hDevice )) || memcmp( adapter, device, sizeof(luid) ))))
+    if (!(adapter = get_adapter_luid( wait.hAdapter )) ||
+        (wait.hDevice && (!(device = get_device_luid( wait.hDevice )) || memcmp( adapter, device, sizeof(luid) ))))
     {
         pthread_mutex_unlock( &d3dkmt_lock );
         return STATUS_INVALID_PARAMETER;
@@ -1321,7 +1331,7 @@ NTSTATUS WINAPI NtGdiDdDDIWaitForVerticalBlankEvent( const D3DKMT_WAITFORVERTICA
     luid = *adapter;
     pthread_mutex_unlock( &d3dkmt_lock );
 
-    return wait_for_vertical_blank( &luid, desc->VidPnSourceId );
+    return wait_for_vertical_blank( &luid, wait.VidPnSourceId );
 }
 
 struct vk_physdev_info

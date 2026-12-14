@@ -687,7 +687,7 @@ static BOOL read_source_from_registry( unsigned int index, struct source *source
     KEY_VALUE_PARTIAL_INFORMATION *value = (void *)buffer;
     WCHAR *value_str = (WCHAR *)value->Data;
     DWORD i, size;
-    char *ptr;
+    char *ptr, *end;
     HKEY hkey;
 
     if (!enum_key && !(enum_key = reg_open_ascii_key( NULL, enum_keyA )))
@@ -700,10 +700,13 @@ static BOOL read_source_from_registry( unsigned int index, struct source *source
 
     /* DeviceKey */
     size = sizeof("\\Registry\\Machine");
-    if (value->DataLength / sizeof(WCHAR) <= size) return FALSE;
+    if (value->DataLength / sizeof(WCHAR) <= size || value->DataLength / sizeof(WCHAR) - size >= ARRAY_SIZE(source->path))
+        return FALSE;
     for (i = 0; i < value->DataLength / sizeof(WCHAR) - size; i++) source->path[i] = value_str[size + i];
+    source->path[i] = 0;
     if (!(ptr = strrchr( source->path, '\\' ))) return FALSE;
-    source->vidpn_id = strtoul( ptr + 1, NULL, 16 );
+    source->vidpn_id = strtoul( ptr + 1, &end, 16 );
+    if (end == ptr + 1 || *end) return FALSE;
     if (!(hkey = reg_open_ascii_key( config_key, source->path ))) return FALSE;
 
     /* StateFlags */

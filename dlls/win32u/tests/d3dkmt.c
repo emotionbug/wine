@@ -1243,6 +1243,12 @@ static void test_D3DKMTWaitForVerticalBlankEvent(void)
     ok_nt( STATUS_SUCCESS, status );
     if (!status)
     {
+        wait.hDevice = open_adapter.hAdapter;
+        ok_nt( STATUS_INVALID_PARAMETER, D3DKMTWaitForVerticalBlankEvent( &wait ) );
+        wait.hDevice = 0;
+        wait.hAdapter = create_device.hDevice;
+        ok_nt( STATUS_INVALID_PARAMETER, D3DKMTWaitForVerticalBlankEvent( &wait ) );
+        wait.hAdapter = open_adapter.hAdapter;
         wait.hDevice = create_device.hDevice;
         ok_nt( STATUS_SUCCESS, D3DKMTWaitForVerticalBlankEvent( &wait ) );
         destroy_device.hDevice = create_device.hDevice;
