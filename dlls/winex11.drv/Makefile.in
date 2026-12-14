@@ -26,6 +26,7 @@ SOURCES = \
 	x11drv_main.c \
 	xim.c \
 	xinerama.c \
+	xpresent.c \
 	xrandr.c \
 	xrender.c \
 	xvidmode.c

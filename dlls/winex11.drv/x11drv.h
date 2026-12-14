@@ -224,6 +224,7 @@ extern void X11DRV_SystrayDockClear( HWND hwnd );
 extern BOOL X11DRV_SystrayDockRemove( HWND hwnd );
 extern LONG X11DRV_ChangeDisplaySettings( LPDEVMODEW displays, LPCWSTR primary_name, HWND hwnd, DWORD flags, LPVOID lpvoid );
 extern UINT X11DRV_UpdateDisplayDevices( const struct gdi_device_manager *device_manager, void *param );
+extern NTSTATUS X11DRV_WaitForVerticalBlank( const char *name, const DEVMODEW *mode, UINT64 serial );
 extern BOOL X11DRV_CreateDesktop( const WCHAR *name, UINT width, UINT height );
 extern BOOL X11DRV_CreateWindow( HWND hwnd );
 extern LRESULT X11DRV_DesktopWindowProc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp );
@@ -864,6 +865,14 @@ void X11DRV_Settings_Init(void);
 
 void X11DRV_XF86VM_Init(void);
 void X11DRV_XRandR_Init(void);
+struct x11drv_vblank_target
+{
+    POINT point;
+    char connector[64];
+    unsigned char *edid;
+    unsigned int edid_len;
+};
+extern BOOL xrandr_get_vblank_target( XID output, BOOL drm, struct x11drv_vblank_target *target );
 void init_user_driver(void);
 
 /* X11 display device handler. Used to initialize display device registry data */

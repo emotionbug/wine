@@ -403,6 +403,7 @@ static struct current_mode
     DEVMODEW mode;
 } *current_modes;
 static int current_mode_count;
+static BOOL has_xrandr14;
 
 static pthread_mutex_t xrandr_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -687,6 +688,61 @@ fallback:
     }
 
     return IsRectEmpty( &primary_rect ) ? first_rect : primary_rect;
+}
+
+/* Resolve the RandR output rather than inferring it from desktop coordinates,
+ * which can still describe the previous mode while a change is being processed. */
+BOOL xrandr_get_vblank_target( XID output, BOOL drm, struct x11drv_vblank_target *target )
+{
+    XRRScreenResources *resources;
+    XRROutputInfo *info = NULL;
+    XRRCrtcInfo *crtc = NULL;
+    BOOL ret = FALSE;
+    int i;
+
+    if (!has_xrandr14 || !(resources = xrandr_get_screen_resources())) return FALSE;
+    for (i = 0; i < resources->noutput; i++) if (resources->outputs[i] == output) break;
+    if (i == resources->noutput) goto done;
+    if (!(info = pXRRGetOutputInfo( gdi_display, resources, output ))) goto done;
+    if (info->connection != RR_Connected || !info->crtc) goto done;
+    if (!(crtc = pXRRGetCrtcInfo( gdi_display, resources, info->crtc ))) goto done;
+    if (!crtc->mode || crtc->noutput != 1 || crtc->outputs[0] != output) goto done;
+
+    if (drm)
+    {
+        if (info->nameLen > 0 && info->nameLen < sizeof(target->connector))
+        {
+            memcpy( target->connector, info->name, info->nameLen );
+            target->connector[info->nameLen] = 0;
+        }
+        target->edid_len = get_edid( output, &target->edid );
+    }
+    else
+    {
+        /* NotifyMSC chooses a CRTC by drawable position. Avoid ambiguous points. */
+        target->point.x = crtc->x + crtc->width / 2;
+        target->point.y = crtc->y + crtc->height / 2;
+        if (target->point.x > SHRT_MAX || target->point.y > SHRT_MAX) goto done;
+        for (i = 0; i < resources->ncrtc; i++)
+        {
+            XRRCrtcInfo *other;
+            BOOL overlap;
+            RECT rect;
+
+            if (resources->crtcs[i] == info->crtc) continue;
+            if (!(other = pXRRGetCrtcInfo( gdi_display, resources, resources->crtcs[i] ))) goto done;
+            SetRect( &rect, other->x, other->y, other->x + other->width, other->y + other->height );
+            overlap = other->mode && PtInRect( &rect, target->point );
+            pXRRFreeCrtcInfo( other );
+            if (overlap) goto done;
+        }
+    }
+    ret = TRUE;
+done:
+    if (crtc) pXRRFreeCrtcInfo( crtc );
+    if (info) pXRRFreeOutputInfo( info );
+    pXRRFreeScreenResources( resources );
+    return ret;
 }
 
 static BOOL is_crtc_primary( RECT primary, const XRRCrtcInfo *crtc )
@@ -1738,6 +1794,7 @@ void X11DRV_XRandR_Init(void)
         display_handler.free_monitors = xrandr14_free_monitors;
         display_handler.register_event_handlers = xrandr14_register_event_handlers;
         X11DRV_DisplayDevices_SetHandler( &display_handler );
+        has_xrandr14 = TRUE;
 
         if (is_broken_driver())
             return;
