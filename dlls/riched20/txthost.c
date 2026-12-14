@@ -1144,19 +1144,20 @@ static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
                                  LOCALE_RETURN_NUMBER, (WCHAR *)&cp, sizeof(cp) / sizeof(WCHAR) ))
                 cp = CP_ACP;
 
-            /* A DBCS character arrives either packed in WM_IME_CHAR or as
-             * two WM_CHAR messages. Both are subject to ES_NOIME. */
+            /* RichEdit 2.0 accepts packed DBCS input even on its Unicode
+             * window. Only a lead byte distinguishes it from a WCHAR. */
             if (msg == WM_CHAR && host->lead_byte)
             {
                 wparam = MAKEWORD( wparam, host->lead_byte );
                 msg = WM_IME_CHAR;
             }
             host->lead_byte = 0;
-            if (msg == WM_IME_CHAR && HIBYTE(wparam))
+            if (msg == WM_IME_CHAR && IsDBCSLeadByteEx( cp, HIBYTE(wparam) ))
             {
                 bytes[0] = HIBYTE(wparam);
                 bytes[1] = LOBYTE(wparam);
-                if (!MultiByteToWideChar( cp, 0, bytes, 2, &wc, 1 )) return 0;
+                if (!bytes[1]) wc = HIBYTE(wparam);
+                else if (!MultiByteToWideChar( cp, 0, bytes, 2, &wc, 1 )) return 0;
             }
             else if (wparam <= 0xff)
             {
@@ -1559,9 +1560,16 @@ static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
     return res;
 }
 
+static LRESULT WINAPI RichEdit50WndProcW( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+{
+    return RichEditWndProc_common( hwnd, msg, wparam, lparam, TRUE );
+}
+
 static LRESULT WINAPI RichEditWndProcW( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
 {
-    BOOL unicode = TRUE;
+    BOOL unicode = msg != WM_IME_CHAR;
+
+    if (msg == WM_UNICHAR) return 0;
 
     /* Under Win9x RichEdit20W returns ANSI strings, see the tests. */
     if (msg == WM_GETTEXT && (GetVersion() & 0x80000000))
@@ -1572,6 +1580,7 @@ static LRESULT WINAPI RichEditWndProcW( HWND hwnd, UINT msg, WPARAM wparam, LPAR
 
 static LRESULT WINAPI RichEditWndProcA( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
 {
+    if (msg == WM_UNICHAR) return 0;
     return RichEditWndProc_common( hwnd, msg, wparam, lparam, FALSE );
 }
 
@@ -1676,6 +1685,7 @@ static BOOL register_classes( HINSTANCE instance )
     {
         wcW.lpszClassName = RICHEDIT_CLASS20W;
         if (!RegisterClassW( &wcW )) return FALSE;
+        wcW.lpfnWndProc = RichEdit50WndProcW;
         wcW.lpszClassName = MSFTEDIT_CLASS;
         if (!RegisterClassW( &wcW )) return FALSE;
     }
@@ -1684,6 +1694,7 @@ static BOOL register_classes( HINSTANCE instance )
         /* WNDCLASSA/W have the same layout */
         wcW.lpszClassName = (LPCWSTR)"RichEdit20W";
         if (!RegisterClassA( (WNDCLASSA *)&wcW )) return FALSE;
+        wcW.lpfnWndProc = RichEdit50WndProcW;
         wcW.lpszClassName = (LPCWSTR)"RichEdit50W";
         if (!RegisterClassA( (WNDCLASSA *)&wcW )) return FALSE;
     }

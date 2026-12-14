@@ -143,7 +143,7 @@
   + WM_SETTEXT (resets undo stack !) (proper style?) ANSI&Unicode
   + WM_STYLECHANGING (seems to do nothing)
   + WM_STYLECHANGED (seems to do nothing)
-  + WM_UNICHAR
+  + WM_UNICHAR (RichEdit 5.0)
   + WM_VSCROLL
 
   Notifications
@@ -2736,7 +2736,7 @@ ME_KeyDown(ME_TextEditor *editor, WORD nKey)
   return FALSE;
 }
 
-static LRESULT handle_wm_char( ME_TextEditor *editor, WCHAR wstr, LPARAM flags )
+static LRESULT handle_wm_char( ME_TextEditor *editor, UINT ch )
 {
   if (editor->bMouseCaptured)
     return 0;
@@ -2747,17 +2747,22 @@ static LRESULT handle_wm_char( ME_TextEditor *editor, WCHAR wstr, LPARAM flags )
     return 0; /* FIXME really 0 ? */
   }
 
-  if (editor->bEmulateVersion10 && wstr == '\r')
+  if (ch == 0x7f) return 0;
+  if (ch == 0x2028 || ch == 0x2029 || (editor->bEmulateVersion10 && ch == '\r'))
+  {
       handle_enter(editor);
+      return 0;
+  }
 
-  if ((unsigned)wstr >= ' ' || wstr == '\t')
+  if (ch >= ' ' || ch == '\t')
   {
     ME_Cursor cursor = editor->pCursors[0];
     ME_Paragraph *para = cursor.para;
     LONG from, to;
     BOOL ctrl_is_down = GetKeyState(VK_CONTROL) & 0x8000;
+    int len = ch > 0xffff ? 2 : 1;
     ME_GetSelectionOfs(editor, &from, &to);
-    if (wstr == '\t' &&
+    if (ch == '\t' &&
         /* v4.1 allows tabs to be inserted with ctrl key down */
         !(ctrl_is_down && !editor->bEmulateVersion10))
     {
@@ -2803,12 +2808,21 @@ static LRESULT handle_wm_char( ME_TextEditor *editor, WCHAR wstr, LPARAM flags )
     }
     /* FIXME maybe it would make sense to call EM_REPLACESEL instead ? */
     /* WM_CHAR is restricted to nTextLimit */
-    if(editor->nTextLimit > ME_GetTextLength(editor) - (to-from))
+    if (ME_GetTextLength(editor) - (to - from) + len <= editor->nTextLimit)
     {
       ME_Style *style = style_get_insert_style( editor, editor->pCursors );
+      WCHAR str[2];
+
+      if (len == 2)
+      {
+          ch -= 0x10000;
+          str[0] = 0xd800 + (ch >> 10);
+          str[1] = 0xdc00 + (ch & 0x3ff);
+      }
+      else str[0] = ch;
       ME_ContinueCoalescingTransaction(editor);
-      if (editor->input_style & ES_LOWERCASE) CharLowerBuffW( &wstr, 1 );
-      ME_InsertTextFromCursor(editor, 0, &wstr, 1, style);
+      if (editor->input_style & ES_LOWERCASE) CharLowerBuffW( str, len );
+      ME_InsertTextFromCursor(editor, 0, str, len, style);
       ME_ReleaseStyle(style);
       ME_CommitCoalescingUndo(editor);
       ITextHost_TxSetCursor(editor->texthost, NULL, FALSE);
@@ -4114,21 +4128,11 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
       return 0;
     goto do_default;
   case WM_CHAR:
-    return handle_wm_char( editor, wParam, lParam );
+    return handle_wm_char( editor, (WCHAR)wParam );
   case WM_UNICHAR:
-      if (wParam == UNICODE_NOCHAR) return TRUE;
-      if (wParam <= 0x000fffff)
-      {
-          if (wParam > 0xffff) /* convert to surrogates */
-          {
-              wParam -= 0x10000;
-              handle_wm_char( editor, (wParam >> 10) + 0xd800, 0 );
-              handle_wm_char( editor, (wParam & 0x03ff) + 0xdc00, 0 );
-          }
-          else
-              handle_wm_char( editor, wParam, 0 );
-      }
-      return 0;
+    if (wParam == UNICODE_NOCHAR) return TRUE;
+    if (wParam > 0x10ffff) return 0;
+    return handle_wm_char( editor, wParam );
   case EM_STOPGROUPTYPING:
     ME_CommitUndo(editor); /* End coalesced undos for typed characters */
     return 0;
@@ -4264,7 +4268,7 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
   case WM_IME_COMPOSITION:
   case WM_IME_ENDCOMPOSITION:
     if ((editor->props & TXTBIT_READONLY) || (editor->input_style & ES_NOIME)) return 0;
-    if (msg == WM_IME_CHAR) return handle_wm_char( editor, wParam, lParam );
+    if (msg == WM_IME_CHAR) return handle_wm_char( editor, (WCHAR)wParam );
     if ((editor->input_style & ES_SELFIME) && !(msg == WM_IME_COMPOSITION && (lParam & GCS_RESULTSTR)))
         return 0;
 

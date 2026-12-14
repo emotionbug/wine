@@ -6495,6 +6495,7 @@ static void test_WM_CHAR(void)
     const char * expected_content_single = "abcabc";
     const char * expected_content_multi = "abc\r\nabc\r\n";
     char buffer[64] = {0};
+    WCHAR bufW[64];
     const char * p;
 
     /* single-line control must IGNORE carriage returns */
@@ -6541,9 +6542,21 @@ static void test_WM_CHAR(void)
     hwnd = new_windowW(RICHEDIT_CLASS20W, 0, NULL);
     SetWindowTextW(hwnd, L"abcd");
     SendMessageW(hwnd, EM_SETSEL, 1, 3);
-    todo_wine ok(!SendMessageW(hwnd, WM_UNICHAR, UNICODE_NOCHAR, 0), "Unexpected WM_UNICHAR support.\n");
+    ok(!SendMessageW(hwnd, WM_UNICHAR, UNICODE_NOCHAR, 0), "Unexpected WM_UNICHAR support.\n");
     SendMessageW(hwnd, WM_UNICHAR, 'a', 1);
-    todo_wine ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection changed.\n");
+    SendMessageW(hwnd, WM_CHAR, 0x7f, 1);
+    SendMessageW(hwnd, WM_CHAR, 0x2028, 1);
+    SendMessageW(hwnd, WM_IME_CHAR, 0x2029, 1);
+    expect_textW(hwnd, WM_GETTEXT, L"abcd");
+    ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection changed.\n");
+    DestroyWindow(hwnd);
+
+    hwnd = new_richeditW(NULL);
+    SetWindowTextW(hwnd, L"abcd");
+    SendMessageW(hwnd, EM_SETSEL, 1, 3);
+    SendMessageW(hwnd, WM_CHAR, 0x2028, 1);
+    SendMessageW(hwnd, WM_IME_CHAR, 0x2029, 1);
+    expect_textW(hwnd, EM_GETTEXTEX, L"a\r\rd");
     DestroyWindow(hwnd);
 
     /* ES_LOWERCASE affects typing, not programmatic text changes. */
@@ -6582,7 +6595,6 @@ static void test_dbcs_input(void)
     SendMessageW(hwnd, WM_CHAR, MAKEWORD(bytes[1], bytes[0]), 1);
     SendMessageW(hwnd, WM_IME_CHAR, 0xff11, 1);
     GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
-    todo_wine
     ok(text[0] == ch && text[1] == MAKEWORD(bytes[1], bytes[0]) && text[2] == 0xff11 && !text[3],
        "Got %s\n", wine_dbgstr_w(text));
     DestroyWindow(hwnd);

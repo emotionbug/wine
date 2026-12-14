@@ -192,13 +192,13 @@ static void test_unicode_input(void)
     SendMessageW(hwnd, EM_SETLIMITTEXT, 3, 0);
     SendMessageW(hwnd, WM_UNICHAR, 0x1f643, 1);
     GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
-    todo_wine ok(!lstrcmpW(text, L"123"), "Got %s\n", wine_dbgstr_w(text));
-    todo_wine ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 2), "Selection changed.\n");
+    ok(!lstrcmpW(text, L"123"), "Got %s\n", wine_dbgstr_w(text));
+    ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 2), "Selection changed.\n");
 
     SendMessageW(hwnd, EM_SETLIMITTEXT, 4, 0);
     SendMessageW(hwnd, WM_UNICHAR, 0x10fffd, 1);
     GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
-    todo_wine ok(!lstrcmpW(text, L"1\xdbff\xdffd" L"3"), "Got %s\n", wine_dbgstr_w(text));
+    ok(!lstrcmpW(text, L"1\xdbff\xdffd" L"3"), "Got %s\n", wine_dbgstr_w(text));
 
     SetWindowTextW(hwnd, L"");
     SendMessageW(hwnd, WM_IME_CHAR, 0xd55c, 1);
