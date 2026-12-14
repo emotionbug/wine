@@ -72,7 +72,7 @@ static int present_opcode;
 static void destroy_wait( void *arg )
 {
     struct present_wait *wait = arg;
-    pxcb_disconnect( wait->connection );
+    if (wait->connection) pxcb_disconnect( wait->connection );
     free( wait );
 }
 
@@ -138,7 +138,13 @@ static BOOL wait_for_msc( struct present_wait *wait, UINT rate )
     {
         if ((event = (void *)pxcb_poll_for_event( conn )))
         {
+            if (!event->response_type) /* error from an unchecked request */
+            {
+                free( event );
+                return FALSE;
+            }
             match = event->response_type == XCB_GE_GENERIC && event->extension == present_opcode &&
+                    event->length >= (sizeof(*event) - sizeof(xcb_generic_event_t)) / 4 &&
                     event->event_type == XCB_PRESENT_COMPLETE_NOTIFY && event->kind == XCB_PRESENT_COMPLETE_KIND_NOTIFY_MSC &&
                     event->event == wait->event && event->window == wait->window &&
                     event->serial == wait->serial && event->msc > wait->msc;
@@ -148,7 +154,12 @@ static BOOL wait_for_msc( struct present_wait *wait, UINT rate )
                 TRACE( "window %x reached MSC %s.\n", wait->window, wine_dbgstr_longlong(wait->msc) );
             }
             free( event );
-            return match;
+            if (match) return TRUE;
+
+            /* Unsolicited events such as MappingNotify can precede the completion. */
+            NtQueryPerformanceCounter( &now, NULL );
+            if (now.QuadPart >= deadline) break;
+            continue;
         }
         if (pxcb_connection_has_error( conn )) return FALSE;
         NtQueryPerformanceCounter( &now, NULL );
@@ -163,6 +174,8 @@ static BOOL wait_for_msc( struct present_wait *wait, UINT rate )
     /* Some servers stop advancing the MSC when the output is idle. We
      * already waited a refresh interval, so don't sleep a second time. */
     TRACE( "Timed out waiting for MSC on window %x.\n", wait->window );
+    pxcb_disconnect( conn );
+    wait->connection = NULL;
     wait->last_timeout = NtGetTickCount();
     return TRUE;
 }
@@ -181,10 +194,9 @@ BOOL X11DRV_WaitForVerticalBlank( const DEVMODEW *mode, UINT64 serial )
     same_output = wait && wait->window && wait->display_serial == serial &&
                   wait->position.x == mode->dmPosition.x && wait->position.y == mode->dmPosition.y &&
                   wait->width == mode->dmPelsWidth && wait->height == mode->dmPelsHeight;
-    if (wait && wait->last_timeout)
+    if (wait && !wait->connection)
     {
-        /* Don't enqueue more requests on a stalled clock. Discard the
-         * connection and any late event before retrying the output. */
+        /* Don't enqueue more requests on a stalled clock. */
         if (same_output && NtGetTickCount() - wait->last_timeout < 1000) return FALSE;
         if (pthread_setspecific( present_key, NULL )) return FALSE;
         destroy_wait( wait );
