@@ -1,0 +1,63 @@
+name: macOS VBlank runtime
+
+on:
+  push:
+    branches: [ci/vblank-runtime]
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    if: github.repository == 'emotionbug/wine'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      SOURCE: candidate
+      IMAGE: ${{ matrix.os }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: wine
+      - name: Prepare Intel Wine build
+        run: |
+          test "$(uname -m)" = x86_64
+          brew install bison
+          pkg-config --exists freetype2 || brew install freetype
+          curl -fsSL https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-macos-universal.tar.xz -o toolchain.tar.xz
+          echo 'cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa  toolchain.tar.xz' | shasum -a 256 -c -
+          mkdir llvm
+          tar -xf toolchain.tar.xz --strip-components=1 -C llvm
+          echo "$PWD/llvm/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+      - name: Run KMT and DXGI through winemac.drv
+        run: |
+          x86_64-w64-mingw32-clang -Wall -Werror -O1 wine/.github/ci/probe.c -o probe.exe -limm32 -lgdi32 -ldxgi -luuid
+          bash wine/.github/ci/wine.sh
+      - name: Check that each wait observed a new callback on the same display
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          log = Path('build/probe.log').read_text(errors='replace')
+          samples = re.findall(r'trace:vblank:macdrv_WaitForVerticalBlank Display ([0-9a-f]+) reached host time ([0-9a-f]+)\.', log)
+          ticks = [int(t, 16) for _, t in samples]
+          if len(ticks) != 6 or len({d for d, _ in samples}) != 1 or any(b <= a for a, b in zip(ticks, ticks[1:])):
+              raise SystemExit(f'Unexpected display link callbacks: {samples}')
+          print('Host tick deltas:', [b - a for a, b in zip(ticks, ticks[1:])])
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ matrix.os }}-runtime
+          path: |
+            build/*.log
+            build/controls.bmp
+          retention-days: 7
