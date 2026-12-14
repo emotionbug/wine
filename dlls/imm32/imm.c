@@ -678,7 +678,12 @@ static struct ime *imc_select_ime( struct imc *imc )
     {
         INPUTCONTEXT *ctx;
 
-        if ((ctx = ime_find_input_context( imc->ime, imc->handle ))) imc->IMC = *ctx;
+        if ((ctx = ime_find_input_context( imc->ime, imc->handle )))
+        {
+            /* Focus belongs to the context, not to a particular keyboard layout. */
+            ctx->hWnd = imc->IMC.hWnd;
+            imc->IMC = *ctx;
+        }
         else ime_save_input_context( imc->ime, imc->handle, &imc->IMC );
 
         imc->ime->pImeSelect( imc->handle, TRUE );
@@ -974,11 +979,14 @@ static HWND get_ime_ui_window(void)
     return imc->ui_hwnd;
 }
 
-static void set_ime_ui_window_himc( HIMC himc )
+static void update_ime_ui_window_himc(void)
 {
-    HWND hwnd;
+    HWND hwnd, focus;
+
+    /* WM_IME_SETCONTEXT can change both focus and the association. */
     if (!(hwnd = get_ime_ui_window())) return;
-    SetWindowLongPtrW( hwnd, IMMGWL_IMC, (LONG_PTR)himc );
+    focus = GetFocus();
+    SetWindowLongPtrW( hwnd, IMMGWL_IMC, focus ? (LONG_PTR)NtUserGetWindowInputContext( focus ) : 0 );
 }
 
 /***********************************************************************
@@ -1027,7 +1035,7 @@ HIMC WINAPI ImmAssociateContext( HWND hwnd, HIMC new_himc )
     {
         ImmSetActiveContext( hwnd, old_himc, FALSE );
         ImmSetActiveContext( hwnd, new_himc, TRUE );
-        if (hwnd == GetFocus()) set_ime_ui_window_himc( new_himc );
+        if (hwnd == GetFocus()) update_ime_ui_window_himc();
     }
 
     return ret == AICR_FAILED ? 0 : old_himc;
@@ -1064,7 +1072,7 @@ BOOL WINAPI ImmAssociateContextEx( HWND hwnd, HIMC new_himc, DWORD flags )
         if (flags == IACE_DEFAULT) new_himc = NtUserGetWindowInputContext( hwnd );
         ImmSetActiveContext( hwnd, old_himc, FALSE );
         ImmSetActiveContext( hwnd, new_himc, TRUE );
-        if (hwnd == GetFocus()) set_ime_ui_window_himc( new_himc );
+        if (hwnd == GetFocus()) update_ime_ui_window_himc();
     }
 
     return ret != AICR_FAILED;
@@ -3157,6 +3165,9 @@ BOOL WINAPI ImmTranslateMessage( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     data->vkey = VK_PROCESSKEY;
 
     builtin = ime->module == imm32_module;
+    if (builtin && !data->IMC.fOpen)
+        return wparam == VK_PROCESSKEY && PostMessageW( hwnd, msg, vkey, lparam );
+
     GetKeyboardState( state );
     scan = (lparam >> 0x10) & 0xffff;
 
@@ -3172,7 +3183,11 @@ BOOL WINAPI ImmTranslateMessage( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
 
     /* The built-in IME returns the original key if the driver declines it.
      * Only replay it if user32 replaced the key with VK_PROCESSKEY. */
-    if (builtin && count == 1 && msgs[0].message == msg && msgs[0].wParam == wparam) return FALSE;
+    if (builtin && count == 1 && msgs[0].message == msg)
+    {
+        if (wparam != VK_PROCESSKEY) return FALSE;
+        msgs[0].lParam = lparam;
+    }
 
     for (i = 0; i < count; i++) PostMessageW( hwnd, msgs[i].message, msgs[i].wParam, msgs[i].lParam );
     TRACE( "%u messages generated\n", count );
@@ -3297,7 +3312,7 @@ static LRESULT ime_internal_msg( WPARAM wparam, LPARAM lparam)
         hwnd = (HWND)lparam;
         himc = NtUserGetWindowInputContext( hwnd );
         ImmSetActiveContext( hwnd, himc, TRUE );
-        set_ime_ui_window_himc( himc );
+        update_ime_ui_window_himc();
         break;
     case IME_INTERNAL_DEACTIVATE:
         hwnd = (HWND)lparam;

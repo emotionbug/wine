@@ -5176,8 +5176,9 @@ static void test_ImmActivateLayout(void)
     };
     HKL hkl;
     struct ime_windows ime_windows = {0};
+    INPUTCONTEXT *ctx;
     HIMC himc;
-    HWND hwnd;
+    HWND hwnd, child;
     UINT ret;
 
     SET_ENABLE( ImeInquire, TRUE );
@@ -5263,9 +5264,23 @@ static void test_ImmActivateLayout(void)
     ok_ret( 1, ImmDestroyContext( himc ) );
     ok_seq( empty_sequence );
 
+    /* Both windows share the default context. Reactivating the layout must
+     * not send composition messages to the previously focused window. */
+    child = CreateWindowW( L"edit", NULL, WS_CHILD | WS_VISIBLE, 0, 0, 50, 20, hwnd, 0, 0, NULL );
+    ok( !!child, "CreateWindowW failed, error %lu\n", GetLastError() );
+    SetFocus( child );
+    ok_eq( child, GetFocus(), HWND, "%p" );
+    ok_eq( default_himc, ImmGetContext( child ), HIMC, "%p" );
 
     ok_eq( default_hkl, ActivateKeyboardLayout( hkl, 0 ), HKL, "%p" );
     ok_eq( hkl, GetKeyboardLayout( 0 ), HKL, "%p" );
+    ctx = ImmLockIMC( default_himc );
+    ok( !!ctx, "ImmLockIMC failed, error %lu\n", GetLastError() );
+    if (ctx)
+    {
+        ok_eq( child, ctx->hWnd, HWND, "%p" );
+        ImmUnlockIMC( default_himc );
+    }
 
     ok_ret( 1, EnumThreadWindows( GetCurrentThreadId(), enum_thread_ime_windows, (LPARAM)&ime_windows ) );
     ok( !!ime_windows.ime_hwnd, "missing IME window\n" );
