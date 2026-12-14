@@ -7,7 +7,6 @@ export CFLAGS='-O1 -g0' CROSSCFLAGS='-O1 -g0'
 options=(--disable-tests --with-mingw=clang --with-freetype)
 if [[ $(uname -s) == Darwin ]]; then
     export CC=/usr/bin/clang CXX=/usr/bin/clang++
-    export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
     export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
     options+=(--without-x)
     jobs=$(sysctl -n hw.activecpu)
