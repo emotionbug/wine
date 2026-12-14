@@ -634,6 +634,7 @@ static void test_D3DKMTOpenAdapterFromGdiDisplayName(void)
     D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME open_adapter_gdi_desc;
     D3DKMT_CLOSEADAPTER close_adapter_desc;
     DISPLAY_DEVICEW display_device = {sizeof(display_device)};
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME name = {{DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(name)}};
     D3DKMT_HANDLE next_local = 0;
     NTSTATUS status;
     DWORD i;
@@ -669,6 +670,12 @@ static void test_D3DKMTOpenAdapterFromGdiDisplayName(void)
         check_d3dkmt_local( open_adapter_gdi_desc.hAdapter, &next_local );
         ok( open_adapter_gdi_desc.AdapterLuid.LowPart || open_adapter_gdi_desc.AdapterLuid.HighPart,
             "Expect LUID not zero.\n" );
+
+        name.header.adapterId = open_adapter_gdi_desc.AdapterLuid;
+        name.header.id = open_adapter_gdi_desc.VidPnSourceId;
+        ok_ret( ERROR_SUCCESS, DisplayConfigGetDeviceInfo( &name.header ) );
+        ok( !wcscmp( name.viewGdiDeviceName, display_device.DeviceName ), "Got %s, expected %s.\n",
+            debugstr_w(name.viewGdiDeviceName), debugstr_w(display_device.DeviceName) );
 
         close_adapter_desc.hAdapter = open_adapter_gdi_desc.hAdapter;
         status = D3DKMTCloseAdapter( &close_adapter_desc );
@@ -735,6 +742,7 @@ static void test_D3DKMTOpenAdapterFromHdc(void)
 
 static void test_D3DKMTEnumAdapters2(void)
 {
+    D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME open_adapter = {{0}};
     D3DKMT_ENUMADAPTERS2 enum_adapters_2_desc = {0};
     D3DKMT_CLOSEADAPTER close_adapter_desc;
     D3DKMT_HANDLE next_local = 0;
@@ -760,6 +768,27 @@ static void test_D3DKMTEnumAdapters2(void)
     status = D3DKMTEnumAdapters2( &enum_adapters_2_desc );
     ok( status == STATUS_SUCCESS, "Got unexpected return code %#lx.\n", status );
     ok( enum_adapters_2_desc.NumAdapters, "Expect not zero.\n" );
+
+    if (get_primary_adapter_name( open_adapter.DeviceName ))
+    {
+        status = D3DKMTOpenAdapterFromGdiDisplayName( &open_adapter );
+        ok_nt( STATUS_SUCCESS, status );
+        if (!status)
+        {
+            for (i = 0; i < enum_adapters_2_desc.NumAdapters; ++i)
+            {
+                const D3DKMT_ADAPTERINFO *adapter = &enum_adapters_2_desc.pAdapters[i];
+
+                if (!luid_equals( &adapter->AdapterLuid, &open_adapter.AdapterLuid )) continue;
+                ok( open_adapter.VidPnSourceId < adapter->NumOfSources, "Source %u, adapter has %lu sources.\n",
+                    open_adapter.VidPnSourceId, adapter->NumOfSources );
+                break;
+            }
+            ok( i < enum_adapters_2_desc.NumAdapters, "Primary display adapter not found.\n" );
+            close_adapter_desc.hAdapter = open_adapter.hAdapter;
+            ok_nt( STATUS_SUCCESS, D3DKMTCloseAdapter( &close_adapter_desc ) );
+        }
+    }
 
     for (i = 0; i < enum_adapters_2_desc.NumAdapters; ++i)
     {

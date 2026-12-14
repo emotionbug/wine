@@ -115,7 +115,8 @@ struct source
     LONG refcount;
     struct list entry;
     char path[MAX_PATH];
-    unsigned int id;
+    unsigned int id;        /* global GDI display index */
+    unsigned int vidpn_id;  /* adapter-local source index */
     struct gpu *gpu;
     HKEY key;
     UINT dpi;
@@ -686,6 +687,7 @@ static BOOL read_source_from_registry( unsigned int index, struct source *source
     KEY_VALUE_PARTIAL_INFORMATION *value = (void *)buffer;
     WCHAR *value_str = (WCHAR *)value->Data;
     DWORD i, size;
+    char *ptr, *end;
     HKEY hkey;
 
     if (!enum_key && !(enum_key = reg_open_ascii_key( NULL, enum_keyA )))
@@ -698,8 +700,13 @@ static BOOL read_source_from_registry( unsigned int index, struct source *source
 
     /* DeviceKey */
     size = sizeof("\\Registry\\Machine");
-    if (value->DataLength / sizeof(WCHAR) <= size) return FALSE;
+    if (value->DataLength / sizeof(WCHAR) <= size || value->DataLength / sizeof(WCHAR) - size >= ARRAY_SIZE(source->path))
+        return FALSE;
     for (i = 0; i < value->DataLength / sizeof(WCHAR) - size; i++) source->path[i] = value_str[size + i];
+    source->path[i] = 0;
+    if (!(ptr = strrchr( source->path, '\\' ))) return FALSE;
+    source->vidpn_id = strtoul( ptr + 1, &end, 16 );
+    if (end == ptr + 1 || *end) return FALSE;
     if (!(hkey = reg_open_ascii_key( config_key, source->path ))) return FALSE;
 
     /* StateFlags */
@@ -1847,12 +1854,13 @@ static void add_gpu( const char *name, const struct pci_id *pci_id, const GUID *
 static BOOL write_source_to_registry( struct source *source )
 {
     struct gpu *gpu = source->gpu;
-    unsigned int len, source_index = gpu->source_count;
+    unsigned int len;
     char name[64], buffer[MAX_PATH];
     WCHAR bufferW[MAX_PATH];
     HKEY hkey;
 
-    snprintf( buffer, sizeof(buffer), "%s\\Video\\%s\\%04x", control_keyA, gpu->guid, source_index );
+    source->vidpn_id = gpu->source_count;
+    snprintf( buffer, sizeof(buffer), "%s\\Video\\%s\\%04x", control_keyA, gpu->guid, source->vidpn_id );
     len = asciiz_to_unicode( bufferW, buffer ) - sizeof(WCHAR);
 
     hkey = reg_create_ascii_key( NULL, buffer, REG_OPTION_VOLATILE | REG_OPTION_CREATE_LINK, NULL );
@@ -1875,7 +1883,7 @@ static BOOL write_source_to_registry( struct source *source )
                    sizeof(source->state_flags) );
     set_reg_value( source->key, dpiW, REG_DWORD, &source->dpi, sizeof(source->dpi) );
 
-    snprintf( buffer, sizeof(buffer), "System\\CurrentControlSet\\Control\\Video\\%s\\%04x", gpu->guid, source_index );
+    snprintf( buffer, sizeof(buffer), "System\\CurrentControlSet\\Control\\Video\\%s\\%04x", gpu->guid, source->vidpn_id );
     hkey = reg_create_ascii_key( config_key, buffer, REG_OPTION_VOLATILE | REG_OPTION_CREATE_LINK, NULL );
     if (!hkey) hkey = reg_create_ascii_key( config_key, buffer, REG_OPTION_VOLATILE | REG_OPTION_OPEN_LINK, NULL );
 
@@ -2672,6 +2680,7 @@ static BOOL update_display_cache_from_registry( UINT64 serial )
             break;
         }
 
+        source->gpu->source_count++;
         list_add_tail( &sources, &source->entry );
         if (!(hkey = reg_open_ascii_key( config_key, source->path ))) continue;
 
@@ -3712,14 +3721,14 @@ static void set_path_source_info( DISPLAYCONFIG_PATH_SOURCE_INFO *info, const LU
 }
 
 static BOOL source_mode_exists( const DISPLAYCONFIG_MODE_INFO *modes, UINT32 modes_count,
-                                UINT32 source_id, UINT32 *found_mode_index )
+                                const LUID *luid, UINT32 source_id, UINT32 *found_mode_index )
 {
     UINT32 i;
 
     for (i = 0; i < modes_count; i++)
     {
         if (modes[i].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE &&
-            modes[i].id == source_id)
+            modes[i].id == source_id && !memcmp( &modes[i].adapterId, luid, sizeof(*luid) ))
         {
             *found_mode_index = i;
             return TRUE;
@@ -3786,7 +3795,7 @@ LONG WINAPI NtUserQueryDisplayConfig( UINT32 flags, UINT32 *paths_count, DISPLAY
         if (!is_monitor_active( monitor )) continue;
         if (!monitor->source) continue;
 
-        source_index = monitor->source->id;
+        source_index = monitor->source->vidpn_id;
         gpu_luid = &monitor->source->gpu->luid;
         output_id = monitor->output_id;
 
@@ -3806,7 +3815,7 @@ LONG WINAPI NtUserQueryDisplayConfig( UINT32 flags, UINT32 *paths_count, DISPLAY
         /* Multiple targets can be driven by the same source, ensure a mode
          * hasn't already been added for this source.
          */
-        if (!source_mode_exists( modes, mode_index, source_index, &source_mode_index ))
+        if (!source_mode_exists( modes, mode_index, gpu_luid, source_index, &source_mode_index ))
         {
             set_mode_source_info( &modes[mode_index], gpu_luid, source_index, &devmode );
             source_mode_index = mode_index;
@@ -3869,6 +3878,16 @@ static struct source *find_source_by_index( UINT index )
         if (index == source->id) return source;
 
     WARN( "Failed to find source with id %u.\n", index );
+    return NULL;
+}
+
+/* display_lock mutex must be held */
+static struct source *find_vidpn_source( const LUID *luid, UINT id )
+{
+    struct source *source;
+
+    LIST_FOR_EACH_ENTRY( source, &sources, struct source, entry )
+        if (source->vidpn_id == id && !memcmp( &source->gpu->luid, luid, sizeof(*luid) )) return source;
     return NULL;
 }
 
@@ -3957,7 +3976,7 @@ static NTSTATUS d3dkmt_open_adapter_from_gdi_display_name( D3DKMT_OPENADAPTERFRO
     {
         desc->hAdapter = luid_desc.hAdapter;
         desc->AdapterLuid = luid_desc.AdapterLuid;
-        desc->VidPnSourceId = source->id + 1;
+        desc->VidPnSourceId = source->vidpn_id;
     }
 
     source_release( source );
@@ -4040,7 +4059,7 @@ NTSTATUS WINAPI NtUserEnumDisplayDevices( UNICODE_STRING *device, DWORD index,
         if (info->cb >= offsetof(DISPLAY_DEVICEW, DeviceKey) + sizeof(info->DeviceKey))
         {
             if (monitor) snprintf( buffer, sizeof(buffer), "%s\\Class\\%s\\%04X", control_keyA, guid_devclass_monitorA, monitor->output_id );
-            else snprintf( buffer, sizeof(buffer), "%s\\Video\\%s\\%04x", control_keyA, source->gpu->guid, source->id );
+            else snprintf( buffer, sizeof(buffer), "%s\\Video\\%s\\%04x", control_keyA, source->gpu->guid, source->vidpn_id );
             asciiz_to_unicode( info->DeviceKey, buffer );
         }
     }
@@ -7802,15 +7821,11 @@ NTSTATUS WINAPI NtUserDisplayConfigGetDeviceInfo( DISPLAYCONFIG_DEVICE_INFO_HEAD
 
         if (!lock_display_devices( FALSE )) return STATUS_UNSUCCESSFUL;
 
-        LIST_FOR_EACH_ENTRY(source, &sources, struct source, entry)
+        if ((source = find_vidpn_source( &packet->adapterId, packet->id )))
         {
-            if (source_name->header.id != source->id) continue;
-            if (memcmp( &source_name->header.adapterId, &source->gpu->luid, sizeof(source->gpu->luid) )) continue;
-
             snprintf( buffer, sizeof(buffer), "\\\\.\\DISPLAY%d", source->id + 1 );
             asciiz_to_unicode( source_name->viewGdiDeviceName, buffer );
             ret = STATUS_SUCCESS;
-            break;
         }
 
         unlock_display_devices();
