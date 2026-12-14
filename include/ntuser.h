@@ -126,6 +126,7 @@ struct ntuser_thread_info
     UINT           dpi_context;       /* DPI awareness context */
     UINT64         client_imm;        /* client IMM thread info */
     UINT64         wmchar_data;       /* client data for WM_CHAR mappings */
+    DWORD          ime_open_layout;   /* Layout for which the host opens new input contexts */
 };
 
 #ifndef WINE_UNIX_LIB
@@ -670,6 +671,7 @@ enum wine_ime_call
 {
     WINE_IME_TO_ASCII_EX,
     WINE_IME_POST_UPDATE,  /* for the user drivers */
+    WINE_IME_SET_OPEN_LAYOUT,
 };
 
 /* NtUserImeDriverCall params */

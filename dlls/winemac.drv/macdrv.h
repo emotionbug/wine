@@ -49,6 +49,7 @@
 #include "winuser.h"
 #include "wine/debug.h"
 #include "wine/gdi_driver.h"
+#include "wine/ime.h"
 #include "wine/list.h"
 #include "wine/server.h"
 #include "wine/opengl_driver.h"

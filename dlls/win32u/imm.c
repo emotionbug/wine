@@ -688,6 +688,9 @@ LRESULT ime_driver_call( HWND hwnd, enum wine_ime_call call, WPARAM wparam, LPAR
     case WINE_IME_POST_UPDATE:
         post_ime_update( hwnd, wparam, (WCHAR **)lparam, (struct ime_update **)params );
         return 0;
+    case WINE_IME_SET_OPEN_LAYOUT:
+        get_user_thread_info()->client_info->ime_open_layout = wparam;
+        return 0;
     default:
         ERR( "Unknown IME driver call %#x\n", call );
         return 0;

@@ -30,7 +30,6 @@
 
 #include "config.h"
 #include "macdrv.h"
-#include "wine/ime.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(keyboard);
 WINE_DECLARE_DEBUG_CHANNEL(key);
@@ -1118,7 +1117,10 @@ BOOL macdrv_ActivateKeyboardLayout(HKL hkl, UINT flags)
     if (!ret) return FALSE;
 
 done:
-    NtUserPostMessage( NULL, WM_WINE_IME_NOTIFY, IMN_WINE_SET_OPEN_STATUS, thread_data->ime_open );
+    /* Publish the input source before IMM selects the layout. A posted
+     * notification can miss the context or reach a different one. */
+    NtUserMessageCall( 0, WINE_IME_SET_OPEN_LAYOUT, thread_data->ime_open ? HandleToUlong(hkl) : 0,
+                       0, NULL, NtUserImeDriverCall, FALSE );
     return TRUE;
 }
 

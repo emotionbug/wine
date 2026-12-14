@@ -493,7 +493,10 @@ BOOL WINAPI ImeSelect( HIMC himc, BOOL select )
     if (!himc || !select) return TRUE;
     if (!(ctx = ImmLockIMC( himc ))) return FALSE;
 
-    ImmSetOpenStatus( himc, FALSE );
+    /* The host input source can be selected before there is a focused
+     * window. Use its initial state only on selection, not on each focus
+     * change, so that an application can still close its own context. */
+    ImmSetOpenStatus( himc, NtUserGetThreadInfo()->ime_open_layout == HandleToUlong( GetKeyboardLayout( 0 ) ) );
 
     if ((priv = ImmLockIMCC( ctx->hPrivate )))
     {

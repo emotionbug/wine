@@ -3855,6 +3855,9 @@ NTSTATUS WINAPI wow64_NtUserMessageCall( UINT *args )
                 ULONG key_consumed;
             } *params32 = result_info;
             struct ime_driver_call_params params;
+
+            if (msg == WINE_IME_SET_OPEN_LAYOUT)
+                return NtUserMessageCall( hwnd, msg, wparam, lparam, NULL, type, ansi );
             if (msg == WINE_IME_POST_UPDATE) ERR( "Unexpected WINE_IME_POST_UPDATE message\n" );
             params.himc = UlongToPtr( params32->himc );
             params.state = UlongToPtr( params32->state );
