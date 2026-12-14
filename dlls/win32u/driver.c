@@ -752,6 +752,11 @@ static UINT nulldrv_UpdateDisplayDevices( const struct gdi_device_manager *manag
     return STATUS_NOT_IMPLEMENTED;
 }
 
+static BOOL nulldrv_WaitForVerticalBlank( const DEVMODEW *mode, UINT64 serial )
+{
+    return FALSE;
+}
+
 static BOOL nulldrv_CreateDesktop( const WCHAR *name, UINT width, UINT height )
 {
     return TRUE;
@@ -1309,6 +1314,7 @@ static const struct user_driver_funcs lazy_load_driver =
     /* display modes */
     loaderdrv_ChangeDisplaySettings,
     loaderdrv_UpdateDisplayDevices,
+    nulldrv_WaitForVerticalBlank,
     /* windowing functions */
     loaderdrv_CreateDesktop,
     loaderdrv_CreateWindow,
@@ -1411,6 +1417,7 @@ void __wine_set_user_driver( const struct user_driver_funcs *funcs, UINT version
     SET_USER_FUNC(UpdateClipboard);
     SET_USER_FUNC(ChangeDisplaySettings);
     SET_USER_FUNC(UpdateDisplayDevices);
+    SET_USER_FUNC(WaitForVerticalBlank);
     SET_USER_FUNC(CreateDesktop);
     SET_USER_FUNC(CreateWindow);
     SET_USER_FUNC(DesktopWindowProc);
