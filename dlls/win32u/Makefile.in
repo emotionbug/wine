@@ -3,7 +3,7 @@ MODULE    = win32u.dll
 UNIXLIB   = win32u.so
 IMPORTLIB = win32u
 IMPORTS   = ntdll
-UNIX_CFLAGS  = $(FREETYPE_CFLAGS) $(FONTCONFIG_CFLAGS)
+UNIX_CFLAGS  = $(FREETYPE_CFLAGS) $(FONTCONFIG_CFLAGS) $(DRM_CFLAGS)
 UNIX_LIBS    = $(CORETEXT_LIBS) $(APPKIT_LIBS) $(PTHREAD_LIBS) -lm
 
 EXTRADLLFLAGS = -nodefaultlibs
@@ -27,6 +27,7 @@ SOURCES = \
 	dibdrv/objects.c \
 	dibdrv/primitives.c \
 	driver.c \
+	drm.c \
 	emfdrv.c \
 	font.c \
 	freetype.c \

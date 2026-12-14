@@ -32,6 +32,13 @@
 
 char *process_name = NULL;
 
+/* A presentation feedback object requires a surface commit. An output
+ * wait must also work before the application has submitted its first frame. */
+static NTSTATUS wayland_wait_for_vertical_blank(const char *name, const DEVMODEW *mode, UINT64 serial)
+{
+    return wait_for_drm_vblank(name, NULL, 0, mode, serial);
+}
+
 static const struct user_driver_funcs waylanddrv_funcs =
 {
     .pClipboardWindowProc = WAYLAND_ClipboardWindowProc,
@@ -50,6 +57,7 @@ static const struct user_driver_funcs waylanddrv_funcs =
     .pSysCommand = WAYLAND_SysCommand,
     .pUpdateLayeredWindow = WAYLAND_UpdateLayeredWindow,
     .pUpdateDisplayDevices = WAYLAND_UpdateDisplayDevices,
+    .pWaitForVerticalBlank = wayland_wait_for_vertical_blank,
     .pWindowMessage = WAYLAND_WindowMessage,
     .pWindowPosChanged = WAYLAND_WindowPosChanged,
     .pWindowPosChanging = WAYLAND_WindowPosChanging,
