@@ -61,6 +61,7 @@ struct present_wait
     UINT64 display_serial;
     UINT64 msc;
     POINTL position;
+    DWORD width, height;
     UINT serial;
     DWORD last_timeout;
 };
@@ -120,11 +121,15 @@ static BOOL wait_for_msc( struct present_wait *wait, UINT rate )
 {
     xcb_connection_t *conn = wait->connection;
     struct pollfd fd = {.fd = pxcb_get_file_descriptor( conn ), .events = POLLIN};
-    /* Allow for rounding of both the frame period and the millisecond clock. */
-    DWORD deadline = NtGetTickCount() + 1000 / rate + 2;
     xcb_present_complete_notify_event_t *event;
+    LARGE_INTEGER now, freq;
+    LONGLONG deadline, remaining;
     int timeout, ret;
     BOOL match;
+
+    /* The shared tick count can advance by more than a frame between reads. */
+    NtQueryPerformanceCounter( &now, &freq );
+    deadline = now.QuadPart + freq.QuadPart / rate + freq.QuadPart / 1000;
 
     /* A divisor of one requests the next MSC, even if the client missed frames. */
     pxcb_present_notify_msc( conn, wait->window, ++wait->serial, 0, 1, 0 );
@@ -146,8 +151,9 @@ static BOOL wait_for_msc( struct present_wait *wait, UINT rate )
             return match;
         }
         if (pxcb_connection_has_error( conn )) return FALSE;
-        timeout = deadline - NtGetTickCount();
-        if (timeout <= 0) break;
+        NtQueryPerformanceCounter( &now, NULL );
+        if ((remaining = deadline - now.QuadPart) <= 0) break;
+        timeout = (remaining * 1000 + freq.QuadPart - 1) / freq.QuadPart;
         ret = poll( &fd, 1, timeout );
         if (ret < 0 && errno == EINTR) continue;
         if (!ret) break;
@@ -173,7 +179,8 @@ BOOL X11DRV_WaitForVerticalBlank( const DEVMODEW *mode, UINT64 serial )
     if (!present_opcode) return FALSE;
     wait = pthread_getspecific( present_key );
     same_output = wait && wait->window && wait->display_serial == serial &&
-                  wait->position.x == mode->dmPosition.x && wait->position.y == mode->dmPosition.y;
+                  wait->position.x == mode->dmPosition.x && wait->position.y == mode->dmPosition.y &&
+                  wait->width == mode->dmPelsWidth && wait->height == mode->dmPelsHeight;
     if (wait && wait->last_timeout)
     {
         /* Don't enqueue more requests on a stalled clock. Discard the
@@ -184,11 +191,11 @@ BOOL X11DRV_WaitForVerticalBlank( const DEVMODEW *mode, UINT64 serial )
         wait = NULL;
         same_output = FALSE;
     }
+    if (!same_output && !xrandr_get_present_point( mode, &point )) return FALSE;
     if (!wait && !(wait = create_wait())) return FALSE;
     conn = wait->connection;
     if (!same_output)
     {
-        if (!xrandr_get_present_point( mode, &point )) return FALSE;
         /* NotifyMSC can retain a window's previous CRTC. Recreate the unmapped
          * drawable instead of moving it when the output changes. */
         if (wait->window) pxcb_destroy_window( conn, wait->window );
@@ -199,6 +206,8 @@ BOOL X11DRV_WaitForVerticalBlank( const DEVMODEW *mode, UINT64 serial )
         pxcb_present_select_input( conn, wait->event, wait->window, XCB_PRESENT_EVENT_MASK_COMPLETE_NOTIFY );
         wait->msc = 0;
         wait->position = mode->dmPosition;
+        wait->width = mode->dmPelsWidth;
+        wait->height = mode->dmPelsHeight;
         wait->display_serial = serial;
     }
     if (wait_for_msc( wait, mode->dmDisplayFrequency )) return TRUE;
