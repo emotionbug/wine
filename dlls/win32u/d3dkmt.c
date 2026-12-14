@@ -178,15 +178,18 @@ struct d3dkmt_adapter
 {
     struct d3dkmt_object obj;
     struct vulkan_physical_device *physical_device;
+    LUID luid;
 };
 
 struct d3dkmt_device
 {
     struct d3dkmt_object obj;
+    LUID luid;
 };
 
 struct d3dkmt_vidpn_source
 {
+    LUID luid;
     D3DKMT_VIDPNSOURCEOWNER_TYPE type;      /* VidPN source owner type */
     D3DDDI_VIDEO_PRESENT_SOURCE_ID id;      /* VidPN present source id */
     D3DKMT_HANDLE device;                   /* Kernel mode device context */
@@ -304,19 +307,39 @@ static void free_object_handle( struct d3dkmt_object *object )
     pthread_mutex_unlock( &d3dkmt_lock );
 }
 
-/* return a pointer to a generic d3dkmt object from its local handle, use type-specific helpers below instead */
-static struct d3dkmt_object *get_d3dkmt_object( D3DKMT_HANDLE local, enum d3dkmt_type type )
+static struct d3dkmt_object *get_d3dkmt_object_locked( D3DKMT_HANDLE local, enum d3dkmt_type type )
 {
     unsigned int index = handle_to_index( local );
     struct d3dkmt_object *object;
 
-    pthread_mutex_lock( &d3dkmt_lock );
-    if (objects + index >= objects_end) object = NULL;
-    else object = objects[index];
-    pthread_mutex_unlock( &d3dkmt_lock );
-
+    if (!objects || index >= objects_end - objects) return NULL;
+    object = objects[index];
     if (!object || object->local != local || (type != -1 && object->type != type)) return NULL;
     return object;
+}
+
+/* return a pointer to a generic d3dkmt object from its local handle, use type-specific helpers below instead */
+static struct d3dkmt_object *get_d3dkmt_object( D3DKMT_HANDLE local, enum d3dkmt_type type )
+{
+    struct d3dkmt_object *object;
+
+    pthread_mutex_lock( &d3dkmt_lock );
+    object = get_d3dkmt_object_locked( local, type );
+    pthread_mutex_unlock( &d3dkmt_lock );
+    return object;
+}
+
+/* The returned LUID is valid while holding d3dkmt_lock. */
+static const LUID *get_adapter_luid( D3DKMT_HANDLE handle )
+{
+    struct d3dkmt_object *obj = get_d3dkmt_object_locked( handle, D3DKMT_ADAPTER );
+    return obj ? &CONTAINING_RECORD( obj, struct d3dkmt_adapter, obj )->luid : NULL;
+}
+
+static const LUID *get_device_luid( D3DKMT_HANDLE handle )
+{
+    struct d3dkmt_object *obj = get_d3dkmt_object_locked( handle, D3DKMT_DEVICE );
+    return obj ? &CONTAINING_RECORD( obj, struct d3dkmt_device, obj )->luid : NULL;
 }
 
 /* allocate memory for a generic d3dkmt object, use type-specific helpers below instead */
@@ -448,12 +471,13 @@ static void d3dkmt_adapter_free( struct d3dkmt_adapter *adapter )
     if (adapter) d3dkmt_object_free( &adapter->obj );
 }
 
-static NTSTATUS d3dkmt_adapter_alloc( struct d3dkmt_adapter **ret )
+static NTSTATUS d3dkmt_adapter_alloc( const LUID *luid, struct d3dkmt_adapter **ret )
 {
     struct d3dkmt_adapter *adapter;
     NTSTATUS status;
 
     if ((status = d3dkmt_object_alloc( sizeof(*adapter), D3DKMT_ADAPTER, (void **)&adapter ))) goto done;
+    adapter->luid = *luid;
     if ((status = alloc_object_handle( &adapter->obj ))) d3dkmt_adapter_free( adapter );
 done:
     *ret = status ? NULL : adapter;
@@ -496,12 +520,13 @@ static void d3dkmt_device_free( struct d3dkmt_device *device )
     if (device) d3dkmt_object_free( &device->obj );
 }
 
-static NTSTATUS d3dkmt_device_alloc( struct d3dkmt_device **ret )
+static NTSTATUS d3dkmt_device_alloc( const LUID *luid, struct d3dkmt_device **ret )
 {
     struct d3dkmt_device *device;
     NTSTATUS status;
 
     if ((status = d3dkmt_object_alloc( sizeof(*device), D3DKMT_DEVICE, (void **)&device ))) goto done;
+    device->luid = *luid;
     if ((status = alloc_object_handle( &device->obj ))) d3dkmt_device_free( device );
 done:
     *ret = status ? NULL : device;
@@ -918,7 +943,7 @@ NTSTATUS WINAPI NtGdiDdDDIOpenAdapterFromLuid( D3DKMT_OPENADAPTERFROMLUID *desc 
     struct d3dkmt_adapter *adapter;
     NTSTATUS status;
 
-    if ((status = d3dkmt_adapter_alloc( &adapter ))) return status;
+    if ((status = d3dkmt_adapter_alloc( &desc->AdapterLuid, &adapter ))) return status;
 
     if (!(instance = get_d3dkmt_vulkan_instance())) WARN( "Vulkan is unavailable.\n" );
     else adapter->physical_device = get_vulkan_physical_device( instance, &desc->AdapterLuid );
@@ -933,8 +958,9 @@ NTSTATUS WINAPI NtGdiDdDDIOpenAdapterFromLuid( D3DKMT_OPENADAPTERFROMLUID *desc 
  */
 NTSTATUS WINAPI NtGdiDdDDICreateDevice( D3DKMT_CREATEDEVICE *desc )
 {
-    struct d3dkmt_adapter *adapter;
     struct d3dkmt_device *device;
+    const LUID *adapter_luid;
+    LUID luid;
     NTSTATUS status;
 
     TRACE( "(%p)\n", desc );
@@ -942,8 +968,12 @@ NTSTATUS WINAPI NtGdiDdDDICreateDevice( D3DKMT_CREATEDEVICE *desc )
     if (!desc) return STATUS_INVALID_PARAMETER;
     if (desc->Flags.LegacyMode || desc->Flags.RequestVSync || desc->Flags.DisableGpuTimeout) FIXME( "Flags unsupported.\n" );
 
-    if (!(adapter = get_d3dkmt_adapter( desc->hAdapter ))) return STATUS_INVALID_PARAMETER;
-    if ((status = d3dkmt_device_alloc( &device ))) return status;
+    pthread_mutex_lock( &d3dkmt_lock );
+    if ((adapter_luid = get_adapter_luid( desc->hAdapter ))) luid = *adapter_luid;
+    pthread_mutex_unlock( &d3dkmt_lock );
+    if (!adapter_luid) return STATUS_INVALID_PARAMETER;
+
+    if ((status = d3dkmt_device_alloc( &luid, &device ))) return status;
 
     desc->hDevice = device->obj.local;
     return STATUS_SUCCESS;
@@ -1098,6 +1128,7 @@ NTSTATUS WINAPI NtGdiDdDDISetQueuedLimit( D3DKMT_SETQUEUEDLIMIT *desc )
 NTSTATUS WINAPI NtGdiDdDDISetVidPnSourceOwner( const D3DKMT_SETVIDPNSOURCEOWNER *desc )
 {
     struct d3dkmt_vidpn_source *source, *source2;
+    const LUID *luid;
     BOOL found;
     UINT i;
 
@@ -1107,13 +1138,18 @@ NTSTATUS WINAPI NtGdiDdDDISetVidPnSourceOwner( const D3DKMT_SETVIDPNSOURCEOWNER 
         return STATUS_INVALID_PARAMETER;
 
     pthread_mutex_lock( &d3dkmt_lock );
+    if (!(luid = get_device_luid( desc->hDevice )))
+    {
+        pthread_mutex_unlock( &d3dkmt_lock );
+        return STATUS_INVALID_PARAMETER;
+    }
 
     /* Check parameters */
     for (i = 0; i < desc->VidPnSourceCount; ++i)
     {
         LIST_FOR_EACH_ENTRY( source, &d3dkmt_vidpn_sources, struct d3dkmt_vidpn_source, entry )
         {
-            if (source->id == desc->pVidPnSourceId[i])
+            if (source->id == desc->pVidPnSourceId[i] && !memcmp( &source->luid, luid, sizeof(*luid) ))
             {
                 /* Same device */
                 if (source->device == desc->hDevice)
@@ -1197,6 +1233,7 @@ NTSTATUS WINAPI NtGdiDdDDISetVidPnSourceOwner( const D3DKMT_SETVIDPNSOURCEOWNER 
                 return STATUS_NO_MEMORY;
             }
 
+            source->luid = *luid;
             source->id = desc->pVidPnSourceId[i];
             source->type = desc->pType[i];
             source->device = desc->hDevice;
@@ -1220,16 +1257,23 @@ NTSTATUS WINAPI NtGdiDdDDICheckOcclusion( const D3DKMT_CHECKOCCLUSION *desc )
 NTSTATUS WINAPI NtGdiDdDDICheckVidPnExclusiveOwnership( const D3DKMT_CHECKVIDPNEXCLUSIVEOWNERSHIP *desc )
 {
     struct d3dkmt_vidpn_source *source;
+    const LUID *luid;
 
     TRACE( "(%p)\n", desc );
 
     if (!desc || !desc->hAdapter) return STATUS_INVALID_PARAMETER;
 
     pthread_mutex_lock( &d3dkmt_lock );
+    if (!(luid = get_adapter_luid( desc->hAdapter )))
+    {
+        pthread_mutex_unlock( &d3dkmt_lock );
+        return STATUS_INVALID_PARAMETER;
+    }
 
     LIST_FOR_EACH_ENTRY( source, &d3dkmt_vidpn_sources, struct d3dkmt_vidpn_source, entry )
     {
-        if (source->id == desc->VidPnSourceId && source->type == D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE)
+        if (source->id == desc->VidPnSourceId && !memcmp( &source->luid, luid, sizeof(*luid) ) &&
+            source->type == D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE)
         {
             pthread_mutex_unlock( &d3dkmt_lock );
             return STATUS_GRAPHICS_PRESENT_OCCLUDED;
