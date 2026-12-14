@@ -397,9 +397,8 @@ static LRESULT ime_ui_notify( HIMC himc, HWND hwnd, WPARAM wparam, LPARAM lparam
     switch (wparam)
     {
     case IMN_WINE_SET_OPEN_STATUS:
-        return ImmSetOpenStatus( himc, lparam );
     case IMN_WINE_SET_PREEDIT_STATE:
-        return imm_set_open_status( himc, lparam, TRUE );
+        return imm_set_open_status( himc, lparam, wparam );
     case IMN_WINE_SET_COMP_STRING:
         return ime_set_comp_string( himc, lparam );
     default:
@@ -496,8 +495,6 @@ BOOL WINAPI ImeSelect( HIMC himc, BOOL select )
     /* The host input source can be selected before there is a focused
      * window. Use its initial state only on selection, not on each focus
      * change, so that an application can still close its own context. */
-    ImmSetOpenStatus( himc, NtUserGetThreadInfo()->ime_open_layout == HandleToUlong( GetKeyboardLayout( 0 ) ) );
-
     if ((priv = ImmLockIMCC( ctx->hPrivate )))
     {
         memset( priv, 0, sizeof(*priv) );
@@ -505,6 +502,8 @@ BOOL WINAPI ImeSelect( HIMC himc, BOOL select )
     }
 
     ImmUnlockIMC( himc );
+    imm_set_open_status( himc, NtUserGetThreadInfo()->ime_open_layout == HandleToUlong( GetKeyboardLayout( 0 ) ),
+                         IMN_WINE_SET_OPEN_STATUS );
     return TRUE;
 }
 
@@ -524,7 +523,7 @@ BOOL WINAPI ImeSetActiveContext( HIMC himc, BOOL flag )
         ImmUnlockIMC( himc );
     }
     if (msg) ime_send_message( himc, msg, 0, 0 );
-    imm_set_open_status( himc, FALSE, TRUE );
+    imm_set_open_status( himc, FALSE, IMN_WINE_SET_PREEDIT_STATE );
     return TRUE;
 }
 
@@ -614,7 +613,8 @@ UINT WINAPI ImeToAsciiEx( UINT vkey, UINT vsc, BYTE *state, TRANSMSGLIST *msgs, 
         if (compstr->dwCompStrOffset)
         {
             const WCHAR *comp = (WCHAR *)((BYTE *)compstr + compstr->dwCompStrOffset);
-            TRANSMSG msg = {.message = WM_IME_COMPOSITION, .wParam = comp[0], .lParam = GCS_COMPSTR | GCS_CURSORPOS | GCS_DELTASTART};
+            TRANSMSG msg = {.message = WM_IME_COMPOSITION, .wParam = compstr->dwCompStrLen ? comp[0] : 0,
+                            .lParam = GCS_COMPSTR | GCS_CURSORPOS | GCS_DELTASTART};
             if (compstr->dwCompAttrOffset) msg.lParam |= GCS_COMPATTR;
             if (compstr->dwCompClauseOffset) msg.lParam |= GCS_COMPCLAUSE;
             else msg.lParam |= CS_INSERTCHAR|CS_NOMOVECARET;
@@ -745,7 +745,12 @@ BOOL WINAPI NotifyIME( HIMC himc, DWORD action, DWORD index, DWORD value )
 
                 if (tmp.dwCompStrLen) flags |= GCS_RESULTSTR;
                 if (tmp.dwCompClauseLen) flags |= GCS_RESULTCLAUSE;
-                if (flags) ime_send_message( himc, WM_IME_COMPOSITION, wchr, flags );
+                if (flags)
+                {
+                    ime_send_message( himc, WM_IME_COMPOSITION, wchr, flags );
+                    ImmUnlockIMC( himc );
+                    if (!(ctx = ImmLockIMC( himc ))) return TRUE;
+                }
             }
 
             /* fallthrough */

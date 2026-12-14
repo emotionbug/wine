@@ -37,7 +37,7 @@
 
 extern HMODULE imm32_module;
 
-extern BOOL imm_set_open_status( HIMC himc, BOOL status, BOOL preedit );
+extern BOOL imm_set_open_status( HIMC himc, BOOL status, UINT source );
 
 /* MSIME messages */
 extern UINT WM_MSIME_SERVICE;

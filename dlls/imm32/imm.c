@@ -88,6 +88,7 @@ struct imc
 
     struct ime *ime;
     UINT vkey;
+    HWND key_hwnd;
     BOOL opened_for_preedit;
 
     HWND ui_hwnd; /* IME UI window, on the default input context */
@@ -655,6 +656,7 @@ static void imc_release_ime( struct imc *imc, struct ime *ime )
     imc->ui_hwnd = NULL;
     ime->pImeSelect( imc->handle, FALSE );
 
+    if (ime->module == imm32_module) imc->vkey = VK_PROCESSKEY;
     if (imc->opened_for_preedit) imc->IMC.fOpen = imc->opened_for_preedit = FALSE;
     if ((ctx = ime_find_input_context( ime, imc->handle ))) *ctx = imc->IMC;
     ime_release( ime );
@@ -854,7 +856,11 @@ BOOL WINAPI ImmSetActiveContext(HWND hwnd, HIMC himc, BOOL activate)
     if (data)
     {
         if (activate) data->IMC.hWnd = hwnd;
-        if ((ime = imc_select_ime( data ))) ime->pImeSetActiveContext( himc, activate );
+        if ((ime = imc_select_ime( data )))
+        {
+            if (!activate && ime->module == imm32_module) data->vkey = VK_PROCESSKEY;
+            ime->pImeSetActiveContext( himc, activate );
+        }
     }
 
     if (IsWindow(hwnd))
@@ -1034,7 +1040,8 @@ HIMC WINAPI ImmAssociateContext( HWND hwnd, HIMC new_himc )
     if (ret == AICR_FOCUS_CHANGED)
     {
         ImmSetActiveContext( hwnd, old_himc, FALSE );
-        ImmSetActiveContext( hwnd, new_himc, TRUE );
+        if (hwnd == GetFocus() && NtUserGetWindowInputContext( hwnd ) == new_himc)
+            ImmSetActiveContext( hwnd, new_himc, TRUE );
         if (hwnd == GetFocus()) update_ime_ui_window_himc();
     }
 
@@ -1071,7 +1078,8 @@ BOOL WINAPI ImmAssociateContextEx( HWND hwnd, HIMC new_himc, DWORD flags )
     {
         if (flags == IACE_DEFAULT) new_himc = NtUserGetWindowInputContext( hwnd );
         ImmSetActiveContext( hwnd, old_himc, FALSE );
-        ImmSetActiveContext( hwnd, new_himc, TRUE );
+        if (hwnd == GetFocus() && NtUserGetWindowInputContext( hwnd ) == new_himc)
+            ImmSetActiveContext( hwnd, new_himc, TRUE );
         if (hwnd == GetFocus()) update_ime_ui_window_himc();
     }
 
@@ -2728,8 +2736,9 @@ BOOL WINAPI ImmSetConversionStatus( HIMC himc, DWORD conversion, DWORD sentence 
     return TRUE;
 }
 
-BOOL imm_set_open_status( HIMC himc, BOOL status, BOOL preedit )
+BOOL imm_set_open_status( HIMC himc, BOOL status, UINT source )
 {
+    BOOL preedit = source == IMN_WINE_SET_PREEDIT_STATE;
     INPUTCONTEXT *ctx;
     struct imc *imc;
 
@@ -2744,10 +2753,12 @@ BOOL imm_set_open_status( HIMC himc, BOOL status, BOOL preedit )
 
     if (status != ctx->fOpen)
     {
+        HWND hwnd = ctx->hWnd;
         ctx->fOpen = status;
-        /* Echoing a queued preedit end to the driver can reset a new preedit. */
-        if (!preedit) ImmNotifyIME( himc, NI_CONTEXTUPDATED, 0, IMC_SETOPENSTATUS );
-        SendMessageW( ctx->hWnd, WM_IME_NOTIFY, IMN_SETOPENSTATUS, 0 );
+        /* A driver close can precede its final result. Echoing it to the
+         * driver would reset the input method and discard that result. */
+        if (!source) ImmNotifyIME( himc, NI_CONTEXTUPDATED, 0, IMC_SETOPENSTATUS );
+        SendMessageW( hwnd, WM_IME_NOTIFY, IMN_SETOPENSTATUS, 0 );
     }
 
 done:
@@ -2762,7 +2773,7 @@ BOOL WINAPI ImmSetOpenStatus( HIMC himc, BOOL status )
 {
     TRACE( "himc %p, status %u\n", himc, status );
 
-    return imm_set_open_status( himc, status, FALSE );
+    return imm_set_open_status( himc, status, 0 );
 }
 
 /***********************************************************************
@@ -3113,7 +3124,7 @@ BOOL WINAPI ImmGenerateMessage( HIMC himc )
     if (NtUserQueryInputContext( himc, NtUserInputContextThreadId ) != GetCurrentThreadId()) return FALSE;
     if (!(ctx = ImmLockIMC( himc ))) return FALSE;
 
-    while (ctx->dwNumMsgBuf--)
+    while (ctx->dwNumMsgBuf)
     {
         TRANSMSG *msgs, msg;
         if (!(msgs = ImmLockIMCC( ctx->hMsgBuf )))
@@ -3122,11 +3133,12 @@ BOOL WINAPI ImmGenerateMessage( HIMC himc )
             return FALSE;
         }
         msg = msgs[0];
-        memmove( msgs, msgs + 1, ctx->dwNumMsgBuf * sizeof(*msgs) );
+        memmove( msgs, msgs + 1, --ctx->dwNumMsgBuf * sizeof(*msgs) );
         ImmUnlockIMCC( ctx->hMsgBuf );
         SendMessageW( ctx->hWnd, msg.message, msg.wParam, msg.lParam );
+        /* Applications can destroy even a locked context in the handler. */
+        if (!query_imc_data( himc )) return TRUE;
     }
-    ctx->dwNumMsgBuf++;
     ImmUnlockIMC( himc );
 
     return TRUE;
@@ -3161,10 +3173,11 @@ BOOL WINAPI ImmTranslateMessage( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     if (!(data = get_imc_data( ImmGetContext( hwnd ) ))) return FALSE;
     if (!(ime = imc_select_ime( data ))) return FALSE;
 
+    builtin = ime->module == imm32_module;
+    if (builtin && data->key_hwnd != hwnd) return FALSE;
     if ((vkey = data->vkey) == VK_PROCESSKEY) return FALSE;
     data->vkey = VK_PROCESSKEY;
 
-    builtin = ime->module == imm32_module;
     if (builtin && !data->IMC.fOpen)
         return wparam == VK_PROCESSKEY && PostMessageW( hwnd, msg, vkey, lparam );
 
@@ -3216,6 +3229,7 @@ BOOL WINAPI ImmProcessKey( HWND hwnd, HKL hkl, UINT vkey, LPARAM lparam, DWORD u
 
     ret = ime->pImeProcessKey( imc->handle, vkey, lparam, state );
     imc->vkey = ret ? vkey : VK_PROCESSKEY;
+    imc->key_hwnd = hwnd;
 
     return ret ? 2 /* IPHK_PROCESSBYIME */ : 0;
 }
