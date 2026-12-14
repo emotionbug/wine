@@ -201,6 +201,15 @@ BOOL add_undo_split_para( ME_TextEditor *editor, const ME_Paragraph *para, ME_St
     return TRUE;
 }
 
+void add_undo_selection( ME_TextEditor *editor, LONG from, LONG to )
+{
+    struct undo_item *undo;
+
+    if (from == to || !(undo = add_undo( editor, undo_selection ))) return;
+    undo->u.selection.cpMin = from;
+    undo->u.selection.cpMax = to;
+}
+
 BOOL add_undo_delete_run( ME_TextEditor *editor, int pos, int len )
 {
     struct undo_item *undo = add_undo( editor, undo_delete_run );
@@ -351,6 +360,10 @@ static void ME_PlayUndoItem(ME_TextEditor *editor, struct undo_item *undo)
     ME_SetCharFormat(editor, &start, &end, &undo->u.set_char_fmt.fmt);
     break;
   }
+  case undo_selection:
+    add_undo_selection( editor, undo->u.selection.cpMin, undo->u.selection.cpMax );
+    set_selection_cursors( editor, undo->u.selection.cpMin, undo->u.selection.cpMax );
+    break;
   case undo_insert_run:
   {
     ME_Cursor tmp;
@@ -413,7 +426,7 @@ BOOL ME_Undo(ME_TextEditor *editor)
   struct list *head;
   struct undo_item *undo, *cursor2;
 
-  if (editor_undo_ignored(editor)) return FALSE;
+  if (editor_undo_ignored(editor) || editor->ime_len) return FALSE;
   assert(nMode == umAddToUndo || nMode == umIgnore);
 
   head = list_head( &editor->undo_stack );
@@ -453,7 +466,7 @@ BOOL ME_Redo(ME_TextEditor *editor)
 
   assert(nMode == umAddToUndo || nMode == umIgnore);
   
-  if (editor_undo_ignored(editor)) return FALSE;
+  if (editor_undo_ignored(editor) || editor->ime_len) return FALSE;
 
   head = list_head( &editor->redo_stack );
   if (!head) return FALSE;

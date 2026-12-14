@@ -298,6 +298,7 @@ enum undo_type
     undo_split_para,
     undo_set_para_fmt,
     undo_set_char_fmt,
+    undo_selection,
     undo_end_transaction,          /* marks the end of a group of changes for undo */
     undo_potential_end_transaction /* allows grouping typed chars for undo */
 };
@@ -356,6 +357,7 @@ struct undo_item
         struct split_para_item split_para;
         struct set_para_fmt_item set_para_fmt;
         struct set_char_fmt_item set_char_fmt;
+        CHARRANGE selection;
     } u;
 };
 
@@ -431,6 +433,7 @@ typedef struct tagME_TextEditor
   WCHAR password_char;
   BOOL bHaveFocus;
   DWORD freeze_count;
+  enum { IME_INACTIVE, IME_COMPOSING, IME_PARTIAL_RESULT } ime_state;
   int ime_start, ime_len;
   DWORD selofs; /* The size of the selection bar on the left side of control */
   ME_SelectionType nSelectionType;

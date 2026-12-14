@@ -218,6 +218,30 @@ static void test_unicode_input(void)
     DestroyWindow(hwnd);
 }
 
+static void test_ime_input(void)
+{
+    HWND hwnd = new_window(MSFTEDIT_CLASS, 0, NULL);
+    WCHAR text[16];
+
+    SetWindowTextW(hwnd, L"1234");
+    SendMessageW(hwnd, EM_SETSEL, 1, 3);
+    SendMessageW(hwnd, WM_IME_STARTCOMPOSITION, 0, 0);
+    SendMessageW(hwnd, WM_CHAR, 'x', 1);
+    SendMessageW(hwnd, WM_UNICHAR, 0x10000, 1);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"14"), "Got %s during composition.\n", wine_dbgstr_w(text));
+    SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
+    SendMessageW(hwnd, EM_UNDO, 0, 0);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"1234"), "Got %s after undo.\n", wine_dbgstr_w(text));
+    ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection not restored.\n");
+    SendMessageW(hwnd, EM_REDO, 0, 0);
+    SendMessageW(hwnd, WM_CHAR, 'x', 1);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"1x4"), "Got %s after composition.\n", wine_dbgstr_w(text));
+    DestroyWindow(hwnd);
+}
+
 START_TEST(richole)
 {
     msftedit_hmodule = LoadLibraryA("msftedit.dll");
@@ -225,4 +249,5 @@ START_TEST(richole)
 
     test_Interfaces();
     test_unicode_input();
+    test_ime_input();
 }

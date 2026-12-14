@@ -388,6 +388,7 @@ BOOL add_undo_set_para_fmt( ME_TextEditor *, const ME_Paragraph *para );
 BOOL add_undo_set_char_fmt( ME_TextEditor *, int pos, int len, const CHARFORMAT2W *fmt );
 BOOL add_undo_join_paras( ME_TextEditor *, int pos );
 BOOL add_undo_split_para( ME_TextEditor *, const ME_Paragraph *para, ME_String *eol_str, const ME_Cell *cell);
+void add_undo_selection( ME_TextEditor *editor, LONG from, LONG to );
 void ME_CommitUndo(ME_TextEditor *editor);
 void ME_ContinueCoalescingTransaction(ME_TextEditor *editor);
 void ME_CommitCoalescingUndo(ME_TextEditor *editor);

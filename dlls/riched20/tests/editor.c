@@ -6612,6 +6612,14 @@ static void test_dbcs_input(void)
         SendMessageA(hwnd, WM_CHAR, 'x', 1);
         SendMessageA(hwnd, EM_GETTEXTEX, (WPARAM)&gt, (LPARAM)text);
         ok(!lstrcmpW(text, i ? L"x" : L"\x4e00\x4e00x"), "ES_NOIME %d: got %s\n", i, wine_dbgstr_w(text));
+
+        SetWindowTextA(hwnd, "");
+        SendMessageA(hwnd, WM_CHAR, (BYTE)bytes[0], 1);
+        SendMessageA(hwnd, EM_SETREADONLY, TRUE, 0);
+        SendMessageA(hwnd, EM_SETREADONLY, FALSE, 0);
+        SendMessageA(hwnd, WM_CHAR, 'x', 1);
+        SendMessageA(hwnd, EM_GETTEXTEX, (WPARAM)&gt, (LPARAM)text);
+        ok(!lstrcmpW(text, L"x"), "Got %s after toggling read-only.\n", wine_dbgstr_w(text));
         DestroyWindow(hwnd);
     }
 }
@@ -6674,13 +6682,54 @@ static void test_ime_cancel(void)
         goto done;
     }
 
-    SendMessageW(hwnd, EM_SETLIMITTEXT, 6, 0);
+    SendMessageW(hwnd, EM_SETLIMITTEXT, 7, 0);
     SendMessageW(hwnd, EM_SETSEL, 1, 1);
+    SendMessageW(hwnd, EM_SETMODIFY, FALSE, 0);
+    SendMessageW(hwnd, WM_IME_COMPOSITION, comp[0], GCS_COMPSTR);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"1234"), "Unexpected preedit without START: %s\n", wine_dbgstr_w(text));
+    ok(!SendMessageW(hwnd, EM_GETMODIFY, 0, 0), "Document was modified.\n");
+
+    SendMessageW(hwnd, EM_SETLIMITTEXT, 6, 0);
     SendMessageW(hwnd, WM_IME_STARTCOMPOSITION, 0, 0);
     SendMessageW(hwnd, WM_IME_COMPOSITION, comp[0], GCS_COMPSTR);
     GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
     ok(!lstrcmpW(text, L"1x234"), "Got %s\n", wine_dbgstr_w(text));
 
+    ok(SendMessageW(hwnd, EM_GETMODIFY, 0, 0), "Document was not modified.\n");
+    ok(!SendMessageW(hwnd, EM_CANUNDO, 0, 0), "Preedit added an undo record.\n");
+
+    SendMessageW(hwnd, EM_SETLIMITTEXT, 5, 0);
+    /* An END immediately after a partial result must not erase the new preedit. */
+    if (!ImmGetCompositionStringW(context, GCS_RESULTSTR, NULL, 0))
+    {
+        SendMessageW(hwnd, WM_IME_COMPOSITION, comp[0], GCS_RESULTSTR | GCS_COMPSTR | GCS_CURSORPOS);
+        SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
+        GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+        ok(!lstrcmpW(text, L"1x234"), "Got %s\n", wine_dbgstr_w(text));
+        ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 1), "Caret moved.\n");
+    }
+    SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"1234"), "Got %s\n", wine_dbgstr_w(text));
+
+    SendMessageW(hwnd, EM_SETUNDOLIMIT, 1, 0);
+    SendMessageW(hwnd, EM_SETSEL, 3, 4);
+    SendMessageW(hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"Z");
+    SendMessageW(hwnd, EM_SETSEL, 1, 1);
+    SendMessageW(hwnd, WM_IME_STARTCOMPOSITION, 0, 0);
+    SendMessageW(hwnd, WM_IME_COMPOSITION, comp[0], GCS_COMPSTR);
+    SendMessageW(hwnd, EM_UNDO, 0, 0);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"1x23Z"), "Undo during composition: %s\n", wine_dbgstr_w(text));
+    SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
+    SendMessageW(hwnd, EM_UNDO, 0, 0);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"1234"), "Got %s\n", wine_dbgstr_w(text));
+
+    SendMessageW(hwnd, EM_SETSEL, 1, 1);
+    SendMessageW(hwnd, WM_IME_STARTCOMPOSITION, 0, 0);
+    SendMessageW(hwnd, WM_IME_COMPOSITION, comp[0], GCS_COMPSTR);
     SendMessageW(hwnd, EM_SETSEL, 3, 5);
     if (!ImmSetCompositionStringW(context, SCS_SETSTR, NULL, 0, NULL, 0) ||
         ImmGetCompositionStringW(context, GCS_COMPSTR, NULL, 0))
@@ -6695,6 +6744,38 @@ static void test_ime_cancel(void)
     ok(!lstrcmpW(text, L"1234"), "Got %s\n", wine_dbgstr_w(text));
     sel = SendMessageW(hwnd, EM_GETSEL, 0, 0);
     ok(sel == MAKELONG(2, 4), "Got selection %u:%u\n", LOWORD(sel), HIWORD(sel));
+
+    SendMessageW(hwnd, EM_REDO, 0, 0);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"123Z"), "Got %s after redo\n", wine_dbgstr_w(text));
+
+    SetWindowTextW(hwnd, L"1234");
+    SendMessageW(hwnd, EM_SETLIMITTEXT, 6, 0);
+    if (!ImmSetCompositionStringW(context, SCS_SETSTR, comp, sizeof(WCHAR), NULL, 0) ||
+        ImmGetCompositionStringW(context, GCS_COMPSTR, NULL, 0) != sizeof(WCHAR))
+    {
+        win_skip("Cannot set the composition string.\n");
+        goto done;
+    }
+    SendMessageW(hwnd, EM_SETSEL, 1, 1);
+    SendMessageW(hwnd, WM_IME_STARTCOMPOSITION, 0, 0);
+    SendMessageW(hwnd, WM_IME_COMPOSITION, comp[0], GCS_COMPSTR);
+    SendMessageW(hwnd, EM_SETSEL, 3, 5);
+    SendMessageW(hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"AB");
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"1x2AB"), "Got %s\n", wine_dbgstr_w(text));
+    SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"12AB"), "Got %s\n", wine_dbgstr_w(text));
+    ok(!SendMessageW(hwnd, EM_CANUNDO, 0, 0), "Unexpected undo record.\n");
+
+    SendMessageW(hwnd, EM_SETSEL, 1, 1);
+    SendMessageW(hwnd, WM_IME_STARTCOMPOSITION, 0, 0);
+    SendMessageW(hwnd, WM_IME_COMPOSITION, comp[0], GCS_COMPSTR);
+    SendMessageW(hwnd, EM_SETREADONLY, TRUE, 0);
+    SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"1x2AB"), "Got %s\n", wine_dbgstr_w(text));
 
 done:
     ImmAssociateContext(hwnd, previous);
