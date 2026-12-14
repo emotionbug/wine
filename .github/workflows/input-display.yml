@@ -2,6 +2,7 @@ name: Input and display
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -17,10 +18,10 @@ jobs:
     outputs:
       candidate: ${{ steps.harness.outputs.commit }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: harness
         with:
-          ref: refs/heads/ci/macos
+          ref: ${{ github.event_name == 'push' && github.sha || 'refs/heads/ci/macos' }}
           persist-credentials: false
           sparse-checkout: .github
       - name: Build the same Win64 probe for every runtime
@@ -28,7 +29,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix
           x86_64-w64-mingw32-gcc-posix -Wall -Werror -O1 .github/ci/probe.c -o probe.exe -limm32 -lgdi32 -ldxgi -luuid
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: probe
           path: probe.exe
@@ -39,12 +40,12 @@ jobs:
     needs: probe
     timeout-minutes: 5
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: probe
       - name: Record native Windows behavior
         run: .\probe.exe windows | Tee-Object -FilePath probe.log
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: windows-2025
@@ -58,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, macos-15-intel, ubuntu-24.04]
+        os: [macos-15, macos-26, macos-15-intel, ubuntu-26.04]
         source: [baseline, candidate]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -67,28 +68,37 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.probe.outputs.candidate }}
           persist-credentials: false
           sparse-checkout: .github
           path: harness
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ matrix.source == 'baseline' && 'a2dbe4e6354dfa797077a08d9674ddd274530a98' || needs.probe.outputs.candidate }}
           path: wine
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: runner.arch == 'X64'
         with:
           name: probe
       - name: Install build dependencies
         run: |
           if [[ $RUNNER_OS == macOS ]]; then
-            brew install bison flex llvm lld freetype pkgconf
+            brew install bison
+            pkg-config --exists freetype2 || brew install freetype
+            # Homebrew no longer ships LLVM bottles for Intel Macs.
+            curl -fsSL https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-macos-universal.tar.xz -o toolchain.tar.xz
+            echo 'cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa  toolchain.tar.xz' | shasum -a 256 -c -
+            mkdir llvm
+            tar -xf toolchain.tar.xz --strip-components=1 -C llvm
+            echo "$PWD/llvm/bin" >> "$GITHUB_PATH"
+            echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           else
             sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends bison flex clang lld llvm libfreetype-dev libfontconfig-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxcb-present-dev libxcb-dri3-dev libgl-dev libgnutls28-dev fonts-noto-cjk xvfb xauth
+            sudo apt-get install -y --no-install-recommends bison flex clang-21 lld-21 llvm-21 libfreetype-dev libfontconfig-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxcb-present-dev libxcb-dri3-dev libgl-dev libgnutls28-dev fonts-noto-cjk xvfb xauth
+            echo /usr/lib/llvm-21/bin >> "$GITHUB_PATH"
           fi
       - name: Compile native ARM64 modules (no Apple provisioning profile)
         if: runner.arch == 'ARM64'
@@ -96,7 +106,7 @@ jobs:
       - name: Build and run x86-64 Wine
         if: runner.arch == 'X64'
         run: bash harness/.github/ci/wine.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ matrix.os }}-${{ matrix.source }}
