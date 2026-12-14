@@ -21,6 +21,8 @@
 #include <assert.h>
 #include <windows.h>
 #include <commctrl.h>
+#include <imm.h>
+#include <immdev.h>
 
 #include "wine/test.h"
 
@@ -3256,6 +3258,10 @@ static void test_paste(void)
     /* Paste single line */
     check_paste(hEdit, str);
 
+    SetWindowLongA(hEdit, GWL_STYLE, GetWindowLongA(hEdit, GWL_STYLE) | ES_NUMBER);
+    check_paste(hEdit, str);
+    SetWindowLongA(hEdit, GWL_STYLE, GetWindowLongA(hEdit, GWL_STYLE) & ~ES_NUMBER);
+
     /* Prepare clipboard data with multiline text */
     hmem = GlobalAlloc(GMEM_MOVEABLE, 255);
     ok(hmem != NULL, "got %p (expected != NULL)\n", hmem);
@@ -3363,6 +3369,127 @@ static void test_wordbreak_proc(void)
     proc = (void *)SendMessageA(hwnd, EM_GETWORDBREAKPROC, 0, 0);
     ok(proc == NULL, "Unexpected wordbreak proc %p.\n", proc);
 
+    DestroyWindow(hwnd);
+}
+
+static void test_number_input(void)
+{
+    HWND hwnd = create_editcontrolW(ES_NUMBER | ES_AUTOHSCROLL, 0);
+    WCHAR text[16];
+
+    SetWindowTextW(hwnd, L"1234");
+    SendMessageW(hwnd, EM_SETSEL, 1, 3);
+    SendMessageW(hwnd, WM_CHAR, 'a', 1);
+    SendMessageW(hwnd, WM_CHAR, '-', 1);
+    SendMessageW(hwnd, WM_CHAR, 0xd55c, 1);
+    SendMessageW(hwnd, WM_CHAR, 0x1a82, 1);
+    todo_wine ok(!SendMessageW(hwnd, WM_UNICHAR, UNICODE_NOCHAR, 0), "Unexpected WM_UNICHAR support.\n");
+    SendMessageW(hwnd, WM_UNICHAR, '5', 1);
+    todo_wine ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection changed.\n");
+    SendMessageW(hwnd, WM_CHAR, 0xff15, 1);
+    SendMessageW(hwnd, WM_CHAR, 0x0666, 1);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    todo_wine ok(!wcscmp(text, L"1\xff15\x0666" L"4"), "Got %s.\n", wine_dbgstr_w(text));
+    DestroyWindow(hwnd);
+}
+
+static void test_edit_ime_context(void)
+{
+    HWND hwnd = create_editcontrolW(0, 0);
+    HIMC himc, custom;
+
+    if (!(himc = ImmGetContext(hwnd)))
+    {
+        win_skip("No IME context available.\n");
+        DestroyWindow(hwnd);
+        return;
+    }
+    ImmReleaseContext(hwnd, himc);
+    DestroyWindow(hwnd);
+
+    hwnd = create_editcontrolW(ES_PASSWORD, 0);
+    todo_wine ok(!ImmGetContext(hwnd), "Unexpected context for password edit.\n");
+    SendMessageW(hwnd, EM_SETPASSWORDCHAR, 0, 0);
+    custom = ImmCreateContext();
+    ok(!!custom, "Failed to create context.\n");
+    ok(ImmAssociateContext(hwnd, custom) == himc, "Default context not restored.\n");
+    SendMessageW(hwnd, EM_SETREADONLY, TRUE, 0);
+    todo_wine ok(!ImmGetContext(hwnd), "Read-only edit still has a context.\n");
+    SendMessageW(hwnd, EM_SETPASSWORDCHAR, '*', 0);
+    SendMessageW(hwnd, EM_SETREADONLY, FALSE, 0);
+    todo_wine ok(!ImmGetContext(hwnd), "Password edit regained a context.\n");
+    SendMessageW(hwnd, EM_SETPASSWORDCHAR, 0, 0);
+    himc = ImmAssociateContext(hwnd, NULL);
+    ok(himc == custom, "Got context %p, expected %p.\n", himc, custom);
+    SendMessageW(hwnd, EM_SETREADONLY, TRUE, 0);
+    SendMessageW(hwnd, EM_SETREADONLY, FALSE, 0);
+    ok(!ImmGetContext(hwnd), "Unexpected context after application detached it.\n");
+    DestroyWindow(hwnd);
+    ImmDestroyContext(custom);
+}
+
+static void test_edit_ime_result(void)
+{
+    static const WCHAR result[] = L"a5b6";
+    HWND hwnd = create_editcontrolW(ES_AUTOHSCROLL | ES_NUMBER, 0);
+    COMPOSITIONSTRING *comp;
+    INPUTCONTEXT *context;
+    WCHAR text[16];
+    HIMC himc, saved;
+    MSG msg;
+
+    if (!(himc = ImmCreateContext()))
+    {
+        win_skip("No IME available.\n");
+        DestroyWindow(hwnd);
+        return;
+    }
+    saved = ImmAssociateContext(hwnd, himc);
+    context = ImmLockIMC(himc);
+    ok(!!context, "Failed to lock IMC.\n");
+    if (!context) goto done;
+    context->hCompStr = ImmReSizeIMCC(context->hCompStr, sizeof(*comp) + sizeof(result));
+    comp = ImmLockIMCC(context->hCompStr);
+    ok(!!comp, "Failed to lock composition string.\n");
+    if (!comp)
+    {
+        ImmUnlockIMC(himc);
+        goto done;
+    }
+    memset(comp, 0, sizeof(*comp));
+    comp->dwSize = sizeof(*comp) + sizeof(result);
+    comp->dwResultStrOffset = sizeof(*comp);
+    comp->dwResultStrLen = ARRAY_SIZE(result) - 1;
+    memcpy(comp + 1, result, sizeof(result));
+    ImmUnlockIMCC(context->hCompStr);
+    ImmUnlockIMC(himc);
+
+    SetWindowTextW(hwnd, L"1234");
+    SendMessageW(hwnd, EM_SETSEL, 1, 3);
+    SendMessageW(hwnd, WM_IME_COMPOSITION, 0, GCS_COMPSTR);
+    SendMessageW(hwnd, WM_IME_COMPOSITION, 0, 0);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    todo_wine ok(!wcscmp(text, L"1234"), "Got %s after cancellation.\n", wine_dbgstr_w(text));
+    todo_wine ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection lost on cancel.\n");
+
+    SendMessageW(hwnd, WM_IME_COMPOSITION, 'a', GCS_RESULTSTR);
+    while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!wcscmp(text, L"1564"), "Got %s.\n", wine_dbgstr_w(text));
+
+    /* The immediate result replaces the selection as a string, not as WM_CHAR. */
+    SendMessageW(hwnd, EM_SETIMESTATUS, EMSIS_COMPOSITIONSTRING, EIMES_GETCOMPSTRATONCE);
+    SendMessageW(hwnd, EM_SETSEL, 1, 3);
+    SendMessageW(hwnd, WM_IME_COMPOSITION, 'a', GCS_RESULTSTR);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!wcscmp(text, L"1a5b64"), "Got %s.\n", wine_dbgstr_w(text));
+    while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    todo_wine ok(!wcscmp(text, L"1a5b64"), "Got %s after pumping messages.\n", wine_dbgstr_w(text));
+
+done:
+    ImmAssociateContext(hwnd, saved);
+    ImmDestroyContext(himc);
     DestroyWindow(hwnd);
 }
 
@@ -3555,6 +3682,9 @@ START_TEST(edit)
     test_paste();
     test_EM_GETLINE();
     test_wordbreak_proc();
+    test_number_input();
+    test_edit_ime_context();
+    test_edit_ime_result();
     test_dbcs_WM_CHAR();
     test_format_rect();
     test_PASSWORDCHAR();
