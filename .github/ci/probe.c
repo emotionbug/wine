@@ -36,6 +36,14 @@ static int text_is(HWND hwnd, const WCHAR *expected)
     return !lstrcmpW(text, expected);
 }
 
+static BOOL has_context(HWND hwnd)
+{
+    HIMC context = ImmGetContext(hwnd);
+    if (!context) return FALSE;
+    ImmReleaseContext(hwnd, context);
+    return TRUE;
+}
+
 static void edits(HWND parent)
 {
     HWND number = control(parent, L"Edit", ES_AUTOHSCROLL | ES_NUMBER, 0);
@@ -58,16 +66,16 @@ static void edits(HWND parent)
         return;
     }
     ImmReleaseContext(plain, context);
-    check("password detaches IME", !ImmGetContext(password));
+    check("password detaches IME", !has_context(password));
     SendMessageW(password, EM_SETPASSWORDCHAR, 0, 0);
     custom = ImmCreateContext();
     if (!custom) ExitProcess(2);
     check("unmask restores default context", ImmAssociateContext(password, custom) == context);
     SendMessageW(password, EM_SETREADONLY, TRUE, 0);
-    check("read-only detaches IME", !ImmGetContext(password));
+    check("read-only detaches IME", !has_context(password));
     SendMessageW(password, EM_SETPASSWORDCHAR, '*', 0);
     SendMessageW(password, EM_SETREADONLY, FALSE, 0);
-    check("restriction overlap", !ImmGetContext(password));
+    check("restriction overlap", !has_context(password));
     SendMessageW(password, EM_SETPASSWORDCHAR, 0, 0);
     check("restore application context", ImmAssociateContext(password, NULL) == custom);
     ImmDestroyContext(custom);
