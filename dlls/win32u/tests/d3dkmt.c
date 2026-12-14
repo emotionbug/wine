@@ -1153,6 +1153,7 @@ static void test_D3DKMTCheckVidPnExclusiveOwnership(void)
     destroy_device_desc.hDevice = create_device_desc.hDevice;
     status = D3DKMTDestroyDevice( &destroy_device_desc );
     ok( status == STATUS_SUCCESS, "Got unexpected return code %#lx.\n", status );
+    ok_nt( STATUS_INVALID_PARAMETER, D3DKMTSetVidPnSourceOwner( &set_owner_desc ) );
 
     set_owner_desc.hDevice = create_device_desc2.hDevice;
     owner_type = D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE;
