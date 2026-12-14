@@ -1,0 +1,56 @@
+#!/bin/bash
+set -euo pipefail
+
+mkdir build
+cd build
+export CFLAGS='-O1 -g0' CROSSCFLAGS='-O1 -g0'
+options=(--disable-tests --with-mingw=clang --with-freetype)
+if [[ $(uname -s) == Darwin ]]; then
+    export CC=/usr/bin/clang CXX=/usr/bin/clang++
+    export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+    export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+    options+=(--without-x)
+    jobs=$(sysctl -n hw.activecpu)
+    driver=winemac.drv
+else
+    options+=(--with-x)
+    jobs=$(nproc)
+    driver=winex11.drv
+fi
+
+if [[ $(uname -m) == arm64 ]]; then
+    # Native ARM64 Wine requires restricted entitlements to start on macOS.
+    options+=(--enable-archs=aarch64)
+    targets=(dlls/{winemac.drv,win32u,imm32,user32,comctl32_v6,riched20,msftedit,gdi32,wined3d,dxgi}/all)
+else
+    options+=(--enable-archs=x86_64)
+    targets=(all)
+fi
+
+../wine/configure "${options[@]}" > configure.log 2>&1 || { tail -80 configure.log; exit 1; }
+make -s -j"$jobs" "${targets[@]}" > build.log 2>&1 || { tail -100 build.log; exit 1; }
+if [[ $(uname -m) == arm64 ]]; then
+    file dlls/winemac.drv/winemac.so dlls/imm32/aarch64-windows/imm32.dll
+    exit 0
+fi
+if [[ $driver == winex11.drv && $SOURCE == candidate ]]; then
+    grep -E '^#define (SONAME_LIBXCB_PRESENT|HAVE_XRRGETPROVIDERRESOURCES) ' include/config.h
+    grep -q '^#define SONAME_LIBXCB_PRESENT ' include/config.h
+    grep -q '^#define HAVE_XRRGETPROVIDERRESOURCES ' include/config.h
+fi
+
+export WINEPREFIX="$RUNNER_TEMP/wine-$SOURCE" WINEDEBUG=err+all
+export WINEDLLOVERRIDES='mscoree,mshtml,winemenubuilder.exe=d'
+run_probe()
+{
+    trap './server/wineserver -k || :' EXIT
+    ./wine wineboot.exe -i > wineboot.log 2>&1 || { tail -60 wineboot.log; return 1; }
+    ./wine ../probe.exe "$SOURCE" "$driver" 2>&1 | tee probe.log
+}
+if [[ $driver == winex11.drv ]]; then
+    export -f run_probe
+    export driver
+    xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' bash -euo pipefail -c run_probe
+else
+    run_probe
+fi
