@@ -2552,6 +2552,8 @@ static void destroy_whole_window( struct x11drv_win_data *data, BOOL already_des
         XUnsetICFocus( data->xic );
         XDestroyIC( data->xic );
         data->xic = 0;
+        free( data->preedit_text );
+        data->preedit_text = NULL;
     }
     /* Outlook stops processing messages after destroying a dialog, so we need an explicit flush */
     XFlush( data->display );

@@ -376,7 +376,7 @@ BOOL X11DRV_ProcessEvents( DWORD mask )
 
     for (count = 0; XCheckIfEvent( data->display, &event, filter_event, (XPointer)(UINT_PTR)mask ); count++)
     {
-        if (XFilterEvent( &event, None ) || host_window_filter_event( &event )) continue;
+        if (xim_filter_event( data, &event ) || host_window_filter_event( &event )) continue;
         get_event_data( &event );
         call_event_handler( data->display, &event );
         free_event_data( &event );
@@ -745,7 +745,7 @@ static BOOL X11DRV_FocusIn( HWND hwnd, XEvent *xev )
  */
 static void focus_out( Display *display , HWND hwnd )
  {
-    if (xim_in_compose_mode()) return;
+    if (xim_in_compose_mode( hwnd )) return;
 
     x11drv_thread_data()->last_focus = hwnd;
     xim_set_focus( hwnd, FALSE );

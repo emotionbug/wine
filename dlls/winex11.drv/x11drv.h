@@ -417,6 +417,8 @@ struct x11drv_thread_data
     HWND     keymapnotify_hwnd;    /* window that should receive modifier release events */
     XIM      xim;                  /* input method */
     HWND     last_xic_hwnd;        /* last xic window */
+    HWND     xim_reset_hwnd;       /* window whose preedit was reset by IMM */
+    WCHAR   *xim_reset_text;       /* already handled by IMM, until the next key */
     XFontSet font_set;             /* international text drawing font set */
     Window   selection_wnd;        /* window used for selection interactions */
     unsigned long warp_serial;     /* serial number of last pointer warp request */
@@ -683,6 +685,8 @@ struct x11drv_win_data
     struct window_rects rects;  /* window rects in monitor DPI, relative to parent client area */
     struct host_window *parent; /* the host window parent, frame or embedder, NULL if root_window */
     XIC         xic;            /* X input context */
+    WCHAR      *preedit_text;   /* current XIM composition, if any */
+    DWORD       preedit_cursor;
     UINT        managed : 1;    /* is window managed? */
     UINT        embedded : 1;   /* is window an XEMBED client? */
     UINT        shaped : 1;     /* is window using a custom region shape? */
@@ -931,7 +935,8 @@ extern struct x11drv_display_device_handler desktop_handler;
 /* XIM support */
 extern BOOL xim_init( const WCHAR *input_style );
 extern void xim_thread_attach( struct x11drv_thread_data *data );
-extern BOOL xim_in_compose_mode(void);
+extern BOOL xim_in_compose_mode( HWND hwnd );
+extern BOOL xim_filter_event( struct x11drv_thread_data *data, XEvent *event );
 extern void xim_set_result_string( HWND hwnd, const char *str, UINT count );
 extern XIC X11DRV_get_ic( HWND hwnd );
 extern void xim_set_focus( HWND hwnd, BOOL focus );

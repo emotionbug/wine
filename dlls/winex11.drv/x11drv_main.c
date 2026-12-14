@@ -690,6 +690,7 @@ void X11DRV_ThreadDetach(void)
     if (data)
     {
         if (data->xim) XCloseIM( data->xim );
+        free( data->xim_reset_text );
         if (data->font_set) XFreeFontSet( data->display, data->font_set );
         if (data->net_supported) XFree( data->net_supported );
         XSync( gdi_display, False ); /* make sure XReparentWindow requests have completed before closing the thread display */

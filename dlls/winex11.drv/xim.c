@@ -43,9 +43,6 @@ WINE_DEFAULT_DEBUG_CHANNEL(xim);
 #define XICProc XIMProc
 #endif
 
-static WCHAR *ime_comp_buf;
-static DWORD ime_comp_cursor_pos = 0;
-
 static XIMStyle input_style = 0;
 static XIMStyle input_style_req = XIMPreeditCallbacks | XIMStatusCallbacks;
 
@@ -69,9 +66,15 @@ static const char *debugstr_xim_style( XIMStyle style )
     return wine_dbg_sprintf( "%s", buffer );
 }
 
-BOOL xim_in_compose_mode(void)
+BOOL xim_in_compose_mode( HWND hwnd )
 {
-    return !!ime_comp_buf;
+    struct x11drv_win_data *data;
+    BOOL composing;
+
+    if (!(data = get_win_data( hwnd ))) return FALSE;
+    composing = !!data->preedit_text;
+    release_win_data( data );
+    return composing;
 }
 
 static BOOL is_ime_hkl( HKL hkl )
@@ -122,29 +125,38 @@ static void post_ime_update( HWND hwnd, UINT cursor_pos, WCHAR *comp_str, WCHAR 
                        NULL, NtUserImeDriverCall, FALSE );
 }
 
-static void xim_update_comp_string( UINT offset, UINT old_len, const WCHAR *text, UINT new_len )
+static void xim_update_comp_string( struct x11drv_win_data *data, UINT offset, UINT old_len,
+                                    const WCHAR *text, UINT new_len )
 {
-    UINT len = ime_comp_buf ? wcslen( ime_comp_buf ) : 0;
+    UINT len = data->preedit_text ? wcslen( data->preedit_text ) : 0;
     int diff = new_len - old_len;
     WCHAR *ptr;
 
     TRACE( "offset %u, old_len %u, text %s\n", offset, old_len, debugstr_wn(text, new_len) );
 
-    if (!(ptr = realloc( ime_comp_buf, (len + max(0, diff) + 1) * sizeof(WCHAR) )))
+    if (!(ptr = realloc( data->preedit_text, (len + max(0, diff) + 1) * sizeof(WCHAR) )))
     {
         ERR( "Failed to reallocate composition string buffer\n" );
         return;
     }
 
-    ime_comp_buf = ptr;
-    ptr = ime_comp_buf + offset;
+    data->preedit_text = ptr;
+    ptr += offset;
     memmove( ptr + new_len, ptr + old_len, (len - offset - old_len) * sizeof(WCHAR) );
     if (text) memcpy( ptr, text, new_len * sizeof(WCHAR) );
-    ime_comp_buf[len + diff] = 0;
+    data->preedit_text[len + diff] = 0;
+}
+
+static void clear_reset( struct x11drv_thread_data *data )
+{
+    free( data->xim_reset_text );
+    data->xim_reset_text = NULL;
+    data->xim_reset_hwnd = NULL;
 }
 
 void xim_set_result_string( HWND hwnd, const char *str, UINT count )
 {
+    struct x11drv_thread_data *data = x11drv_thread_data();
     WCHAR *output;
     DWORD len;
 
@@ -154,8 +166,21 @@ void xim_set_result_string( HWND hwnd, const char *str, UINT count )
     len = ntdll_umbstowcs( str, count, output, count );
     output[len] = 0;
 
-    post_ime_update( hwnd, 0, NULL, output );
+    /* XmbResetIC normally returns pending text to the caller. Some XIM
+     * servers instead deliver it as a separate commit after the reset. */
+    if (data->xim_reset_hwnd == hwnd && data->xim_reset_text)
+    {
+        BOOL handled = !wcscmp( data->xim_reset_text, output );
+        clear_reset( data );
+        if (handled)
+        {
+            TRACE( "Ignoring commit from reset of hwnd %p\n", hwnd );
+            free( output );
+            return;
+        }
+    }
 
+    post_ime_update( hwnd, 0, NULL, output );
     free( output );
 }
 
@@ -183,28 +208,33 @@ static BOOL xic_preedit_state_notify( XIC xic, XPointer user, XPointer arg )
 
 static int xic_preedit_start( XIC xic, XPointer user, XPointer arg )
 {
-    HWND hwnd = (HWND)user;
+    struct x11drv_win_data *data = (void *)user;
+    HWND hwnd = data->hwnd;
 
     TRACE( "xic %p, hwnd %p, arg %p\n", xic, hwnd, arg );
 
-    if ((ime_comp_buf = realloc( ime_comp_buf, sizeof(WCHAR) ))) *ime_comp_buf = 0;
-    else ERR( "Failed to allocate preedit buffer\n" );
+    if (x11drv_thread_data()->xim_reset_hwnd == hwnd) clear_reset( x11drv_thread_data() );
+    if (!data->preedit_text && !(data->preedit_text = malloc( sizeof(WCHAR) ))) return 0;
+    data->preedit_text[0] = 0;
+    data->preedit_cursor = 0;
 
     activate_ime_hkl( hwnd );
     NtUserPostMessage( hwnd, WM_WINE_IME_NOTIFY, IMN_WINE_SET_PREEDIT_STATE, TRUE );
-    post_ime_update( hwnd, 0, ime_comp_buf, NULL );
+    post_ime_update( hwnd, 0, data->preedit_text, NULL );
 
     return -1;
 }
 
 static int xic_preedit_done( XIC xic, XPointer user, XPointer arg )
 {
-    HWND hwnd = (HWND)user;
+    struct x11drv_win_data *data = (void *)user;
+    HWND hwnd = data->hwnd;
 
     TRACE( "xic %p, hwnd %p, arg %p\n", xic, hwnd, arg );
 
-    free( ime_comp_buf );
-    ime_comp_buf = NULL;
+    if (!data->preedit_text) return 0; /* already ended by IMM */
+    free( data->preedit_text );
+    data->preedit_text = NULL;
 
     post_ime_update( hwnd, 0, NULL, NULL );
     NtUserPostMessage( hwnd, WM_WINE_IME_NOTIFY, IMN_WINE_SET_PREEDIT_STATE, FALSE );
@@ -242,7 +272,8 @@ static DWORD get_comp_cursor_pos( XIMPreeditDrawCallbackStruct *params )
 static int xic_preedit_draw( XIC xic, XPointer user, XPointer arg )
 {
     XIMPreeditDrawCallbackStruct *params = (void *)arg;
-    HWND hwnd = (HWND)user;
+    struct x11drv_win_data *data = (void *)user;
+    HWND hwnd = data->hwnd;
     size_t text_len;
     XIMText *text;
     WCHAR *output;
@@ -251,7 +282,7 @@ static int xic_preedit_draw( XIC xic, XPointer user, XPointer arg )
 
     TRACE( "xic %p, hwnd %p, arg %p\n", xic, hwnd, arg );
 
-    if (!params) return 0;
+    if (!params || !data->preedit_text) return 0;
 
     if (!(text = params->text)) str = NULL;
     else if (!text->encoding_is_wchar) str = text->string.multi_byte;
@@ -263,18 +294,18 @@ static int xic_preedit_draw( XIC xic, XPointer user, XPointer arg )
     }
 
     if (!str || !(text_len = strlen( str )) || !(output = malloc( text_len * sizeof(WCHAR) )))
-        xim_update_comp_string( params->chg_first, params->chg_length, NULL, 0 );
+        xim_update_comp_string( data, params->chg_first, params->chg_length, NULL, 0 );
     else
     {
         text_len = ntdll_umbstowcs( str, text_len, output, text_len );
-        xim_update_comp_string( params->chg_first, params->chg_length, output, text_len );
+        xim_update_comp_string( data, params->chg_first, params->chg_length, output, text_len );
         free( output );
     }
 
     if (text && str != text->string.multi_byte) free( str );
 
-    ime_comp_cursor_pos = get_comp_cursor_pos( params );
-    post_ime_update( hwnd, ime_comp_cursor_pos, ime_comp_buf, NULL );
+    data->preedit_cursor = get_comp_cursor_pos( params );
+    post_ime_update( hwnd, data->preedit_cursor, data->preedit_text, NULL );
 
     return 0;
 }
@@ -282,14 +313,15 @@ static int xic_preedit_draw( XIC xic, XPointer user, XPointer arg )
 static int xic_preedit_caret( XIC xic, XPointer user, XPointer arg )
 {
     XIMPreeditCaretCallbackStruct *params = (void *)arg;
-    HWND hwnd = (HWND)user;
+    struct x11drv_win_data *data = (void *)user;
+    HWND hwnd = data->hwnd;
     int pos;
 
     TRACE( "xic %p, hwnd %p, arg %p\n", xic, hwnd, arg );
 
-    if (!params) return 0;
+    if (!params || !data->preedit_text) return 0;
 
-    pos = LOWORD( ime_comp_cursor_pos );
+    pos = LOWORD( data->preedit_cursor );
     switch (params->direction)
     {
     case XIMForwardChar:
@@ -322,11 +354,11 @@ static int xic_preedit_caret( XIC xic, XPointer user, XPointer arg )
     /* uim implements the preedit_caret callback. This callback is only
        valid when the xim is in non-converted state (ATTR_INPUT).
      */
-    if (LOWORD( ime_comp_cursor_pos ) == HIWORD( ime_comp_cursor_pos ) &&
-        LOWORD( ime_comp_cursor_pos ) != pos)
+    if (LOWORD( data->preedit_cursor ) == HIWORD( data->preedit_cursor ) &&
+        LOWORD( data->preedit_cursor ) != pos)
     {
-        ime_comp_cursor_pos = MAKELONG( pos, pos );
-        post_ime_update( hwnd, ime_comp_cursor_pos, ime_comp_buf, NULL );
+        data->preedit_cursor = MAKELONG( pos, pos );
+        post_ime_update( hwnd, data->preedit_cursor, data->preedit_text, NULL );
     }
 
     return 0;
@@ -351,29 +383,6 @@ static int xic_status_draw( XIC xic, XPointer user, XPointer arg )
     HWND hwnd = (HWND)user;
     TRACE( "xic %p, hwnd %p, arg %p\n", xic, hwnd, arg );
     return 0;
-}
-
-/***********************************************************************
- *      NotifyIMEStatus (X11DRV.@)
- */
-void X11DRV_NotifyIMEStatus( HWND hwnd, UINT status )
-{
-    XIMPreeditState state = status ? XIMPreeditEnable : XIMPreeditDisable;
-    XVaNestedList attr;
-    XIC xic;
-
-    TRACE( "hwnd %p, status %#x\n", hwnd, status );
-
-    if (!(xic = X11DRV_get_ic( hwnd ))) return;
-
-    if ((attr = XVaCreateNestedList( 0, XNPreeditState, state, NULL )))
-    {
-        XSetICValues( xic, XNPreeditAttributes, attr, NULL );
-        XFree( attr );
-    }
-
-    if (!status) XFree( XmbResetIC( xic ) );
-    XFlush( x11drv_thread_data()->display );
 }
 
 /***********************************************************************
@@ -499,20 +508,27 @@ static BOOL xic_destroy( XIC xic, XPointer user, XPointer arg )
 
     if ((data = get_win_data( hwnd )))
     {
-        if (data->xic == xic) data->xic = NULL;
+        if (data->xic == xic)
+        {
+            data->xic = NULL;
+            free( data->preedit_text );
+            data->preedit_text = NULL;
+        }
         release_win_data( data );
     }
 
     return TRUE;
 }
 
-static XIC xic_create( XIM xim, HWND hwnd, Window win )
+static XIC xic_create( XIM xim, struct x11drv_win_data *data )
 {
+    HWND hwnd = data->hwnd;
+    Window win = data->whole_window;
     XICCallback destroy = {.callback = xic_destroy, .client_data = (XPointer)hwnd};
-    XICCallback preedit_caret = {.callback = xic_preedit_caret, .client_data = (XPointer)hwnd};
-    XICCallback preedit_done = {.callback = xic_preedit_done, .client_data = (XPointer)hwnd};
-    XICCallback preedit_draw = {.callback = xic_preedit_draw, .client_data = (XPointer)hwnd};
-    XICCallback preedit_start = {.callback = xic_preedit_start, .client_data = (XPointer)hwnd};
+    XICCallback preedit_caret = {.callback = xic_preedit_caret, .client_data = (XPointer)data};
+    XICCallback preedit_done = {.callback = xic_preedit_done, .client_data = (XPointer)data};
+    XICCallback preedit_draw = {.callback = xic_preedit_draw, .client_data = (XPointer)data};
+    XICCallback preedit_start = {.callback = xic_preedit_start, .client_data = (XPointer)data};
     XICCallback preedit_state_notify = {.callback = xic_preedit_state_notify, .client_data = (XPointer)hwnd};
     XICCallback status_done = {.callback = xic_status_done, .client_data = (XPointer)hwnd};
     XICCallback status_draw = {.callback = xic_status_draw, .client_data = (XPointer)hwnd};
@@ -555,10 +571,84 @@ XIC X11DRV_get_ic( HWND hwnd )
     if (!(data = get_win_data( hwnd ))) return 0;
     x11drv_thread_data()->last_xic_hwnd = hwnd;
     if (!(ret = data->xic) && (xim = x11drv_thread_data()->xim))
-        ret = data->xic = xic_create( xim, hwnd, data->whole_window );
+        ret = data->xic = xic_create( xim, data );
     release_win_data( data );
 
     return ret;
+}
+
+static void reset_ic( struct x11drv_thread_data *thread, HWND hwnd, BOOL only_preedit )
+{
+    struct x11drv_win_data *data;
+    XIC xic;
+    char *result;
+
+    if (!(data = get_win_data( hwnd ))) return;
+    xic = data->xic;
+    if (data->preedit_text)
+    {
+        /* IMM has already completed or cancelled this composition. Don't
+         * destroy the IC: it also holds the user's input mode. */
+        free( thread->xim_reset_text );
+        thread->xim_reset_text = data->preedit_text;
+        thread->xim_reset_hwnd = hwnd;
+        data->preedit_text = NULL;
+    }
+    else if (only_preedit) xic = NULL;
+    release_win_data( data );
+
+    if (xic && (result = XmbResetIC( xic )))
+    {
+        if (*result && thread->xim_reset_hwnd == hwnd) clear_reset( thread );
+        XFree( result );
+    }
+}
+
+BOOL xim_filter_event( struct x11drv_thread_data *data, XEvent *event )
+{
+    HWND focus;
+
+    /* Keycode zero is an XIM commit, not a new keystroke. Always let
+     * Xlib process it and the XIM protocol messages. */
+    if (data->xim && (event->type == KeyPress || event->type == KeyRelease) && event->xkey.keycode)
+    {
+        if (event->type == KeyPress && data->xim_reset_text) clear_reset( data );
+
+        /* The XIC belongs to the top-level window, but an application can
+         * disable the IME for just the focused child. */
+        if ((focus = get_focus()) && (!NtUserGetThreadState( UserThreadStateDefaultImeWindow ) ||
+                                     !NtUserGetWindowInputContext( focus )))
+        {
+            if (event->type == KeyPress) reset_ic( data, NtUserGetAncestor( focus, GA_ROOT ), TRUE );
+            return FALSE;
+        }
+    }
+    return XFilterEvent( event, None );
+}
+
+/***********************************************************************
+ *      NotifyIMEStatus (X11DRV.@)
+ */
+void X11DRV_NotifyIMEStatus( HWND hwnd, UINT status )
+{
+    XIMPreeditState state = status ? XIMPreeditEnable : XIMPreeditDisable;
+    XVaNestedList attr;
+    XIC xic;
+
+    TRACE( "hwnd %p, status %#x\n", hwnd, status );
+
+    if (!hwnd || hwnd != get_focus()) return;
+    hwnd = NtUserGetAncestor( hwnd, GA_ROOT );
+    if (!(xic = X11DRV_get_ic( hwnd ))) return;
+    if (!status) reset_ic( x11drv_thread_data(), hwnd, FALSE );
+
+    if ((attr = XVaCreateNestedList( 0, XNPreeditState, state, NULL )))
+    {
+        XSetICValues( xic, XNPreeditAttributes, attr, NULL );
+        XFree( attr );
+    }
+
+    XFlush( x11drv_thread_data()->display );
 }
 
 void xim_set_focus( HWND hwnd, BOOL focus )
