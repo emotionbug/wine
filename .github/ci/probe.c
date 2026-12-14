@@ -75,7 +75,7 @@ static void edits(HWND parent)
 
 static void rich_edit(HWND parent)
 {
-    const WCHAR preedit[] = {0xd55c, 0xd83d, 0xde43};
+    WCHAR preedit[] = {0xd55c, 0xd83d, 0xde43};
     HWND rich = control(parent, L"RichEdit20W", 0, 3);
     HWND modern = control(parent, L"RICHEDIT50W", ES_READONLY, 4);
     HIMC himc, old;
