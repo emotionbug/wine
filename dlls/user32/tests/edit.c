@@ -3383,13 +3383,13 @@ static void test_number_input(void)
     SendMessageW(hwnd, WM_CHAR, '-', 1);
     SendMessageW(hwnd, WM_CHAR, 0xd55c, 1);
     SendMessageW(hwnd, WM_CHAR, 0x1a82, 1);
-    todo_wine ok(!SendMessageW(hwnd, WM_UNICHAR, UNICODE_NOCHAR, 0), "Unexpected WM_UNICHAR support.\n");
+    ok(!SendMessageW(hwnd, WM_UNICHAR, UNICODE_NOCHAR, 0), "Unexpected WM_UNICHAR support.\n");
     SendMessageW(hwnd, WM_UNICHAR, '5', 1);
-    todo_wine ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection changed.\n");
+    ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection changed.\n");
     SendMessageW(hwnd, WM_CHAR, 0xff15, 1);
     SendMessageW(hwnd, WM_CHAR, 0x0666, 1);
     GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
-    todo_wine ok(!wcscmp(text, L"1\xff15\x0666" L"4"), "Got %s.\n", wine_dbgstr_w(text));
+    ok(!wcscmp(text, L"1\xff15\x0666" L"4"), "Got %s.\n", wine_dbgstr_w(text));
     DestroyWindow(hwnd);
 }
 
@@ -3408,16 +3408,16 @@ static void test_edit_ime_context(void)
     DestroyWindow(hwnd);
 
     hwnd = create_editcontrolW(ES_PASSWORD, 0);
-    todo_wine ok(!ImmGetContext(hwnd), "Unexpected context for password edit.\n");
+    ok(!ImmGetContext(hwnd), "Unexpected context for password edit.\n");
     SendMessageW(hwnd, EM_SETPASSWORDCHAR, 0, 0);
     custom = ImmCreateContext();
     ok(!!custom, "Failed to create context.\n");
     ok(ImmAssociateContext(hwnd, custom) == himc, "Default context not restored.\n");
     SendMessageW(hwnd, EM_SETREADONLY, TRUE, 0);
-    todo_wine ok(!ImmGetContext(hwnd), "Read-only edit still has a context.\n");
+    ok(!ImmGetContext(hwnd), "Read-only edit still has a context.\n");
     SendMessageW(hwnd, EM_SETPASSWORDCHAR, '*', 0);
     SendMessageW(hwnd, EM_SETREADONLY, FALSE, 0);
-    todo_wine ok(!ImmGetContext(hwnd), "Password edit regained a context.\n");
+    ok(!ImmGetContext(hwnd), "Password edit regained a context.\n");
     SendMessageW(hwnd, EM_SETPASSWORDCHAR, 0, 0);
     himc = ImmAssociateContext(hwnd, NULL);
     ok(himc == custom, "Got context %p, expected %p.\n", himc, custom);
@@ -3469,8 +3469,8 @@ static void test_edit_ime_result(void)
     SendMessageW(hwnd, WM_IME_COMPOSITION, 0, GCS_COMPSTR);
     SendMessageW(hwnd, WM_IME_COMPOSITION, 0, 0);
     GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
-    todo_wine ok(!wcscmp(text, L"1234"), "Got %s after cancellation.\n", wine_dbgstr_w(text));
-    todo_wine ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection lost on cancel.\n");
+    ok(!wcscmp(text, L"1234"), "Got %s after cancellation.\n", wine_dbgstr_w(text));
+    ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection lost on cancel.\n");
 
     SendMessageW(hwnd, WM_IME_COMPOSITION, 'a', GCS_RESULTSTR);
     while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
@@ -3485,7 +3485,7 @@ static void test_edit_ime_result(void)
     ok(!wcscmp(text, L"1a5b64"), "Got %s.\n", wine_dbgstr_w(text));
     while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
     GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
-    todo_wine ok(!wcscmp(text, L"1a5b64"), "Got %s after pumping messages.\n", wine_dbgstr_w(text));
+    ok(!wcscmp(text, L"1a5b64"), "Got %s after pumping messages.\n", wine_dbgstr_w(text));
 
 done:
     ImmAssociateContext(hwnd, saved);
