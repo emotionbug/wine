@@ -28,6 +28,7 @@
  */
 
 #include <stdlib.h>
+#include <wchar.h>
 #include "user_private.h"
 #include "controls.h"
 #include "usp10.h"
@@ -1802,10 +1803,11 @@ static void EDIT_UpdateImmCompositionWindow(EDITSTATE *es, UINT x, UINT y)
         .ptCurrentPos = {.x = x, .y = y},
         .rcArea = es->format_rect,
     };
-    HIMC himc = ImmGetContext(es->hwndSelf);
+    HWND hwnd = es->hwndSelf;
+    HIMC himc = ImmGetContext(hwnd);
     if (!himc) return;
     ImmSetCompositionWindow(himc, &form);
-    ImmReleaseContext(es->hwndSelf, himc);
+    ImmReleaseContext(hwnd, himc);
 }
 
 
@@ -2644,11 +2646,11 @@ static void EDIT_EM_ReplaceSel(EDITSTATE *es, BOOL can_undo, const WCHAR *lpsz_r
 				strl - abs(es->selection_end - es->selection_start), hrgn);
 		/* if text is too long undo all changes */
 		if (honor_limit && !(es->style & ES_AUTOVSCROLL) && (es->line_count > vlc)) {
-			if (strl)
-				lstrcpyW(es->text + e, es->text + e + strl);
-			if (e != s)
-				for (i = 0 , p = es->text ; i < e - s ; i++)
-					p[i + s] = buf[i];
+			/* The suffix now starts at the end of the replacement. */
+			if (s + strl != e)
+				memmove(es->text + e, es->text + s + strl,
+					(lstrlenW(es->text + s + strl) + 1) * sizeof(WCHAR));
+			if (e != s) memcpy(es->text + s, buf, (e - s) * sizeof(WCHAR));
                         text_buffer_changed(es);
 			EDIT_BuildLineDefs_ML(es, s, e, 
 				abs(es->selection_end - es->selection_start) - strl, hrgn);
@@ -2664,7 +2666,7 @@ static void EDIT_EM_ReplaceSel(EDITSTATE *es, BOOL can_undo, const WCHAR *lpsz_r
 		EDIT_CalcLineWidth_SL(es);
 		/* remove chars that don't fit */
 		if (honor_limit && !(es->style & ES_AUTOHSCROLL) && (es->text_width > fw)) {
-			while ((es->text_width > fw) && s + strl >= s) {
+			while ((es->text_width > fw) && strl) {
 				lstrcpyW(es->text + s + strl - 1, es->text + s + strl);
 				strl--;
 				es->text_length = -1;
@@ -2987,7 +2989,13 @@ static void EDIT_UpdateImmContext(EDITSTATE *es)
     current = NtUserGetWindowInputContext(es->hwndSelf);
     if (!current && !target) return;
 
-    es->saved_himc = current;
+    if (target)
+    {
+        /* A context installed by the application takes precedence. */
+        es->saved_himc = NULL;
+        if (current) return;
+    }
+    else es->saved_himc = current;
     ImmAssociateContext(es->hwndSelf, target);
 }
 
@@ -3066,19 +3074,21 @@ static void EDIT_EM_SetWordBreakProc(EDITSTATE *es, void *wbp)
  */
 static BOOL EDIT_EM_Undo(EDITSTATE *es)
 {
+	HWND hwnd = es->hwndSelf;
 	INT ulength;
-	LPWSTR utext;
+	LPWSTR utext = NULL;
 
-	/* As per MSDN spec, for a single-line edit control,
-	   the return value is always TRUE */
-	if( es->style & ES_READONLY )
-            return !(es->style & ES_MULTILINE);
+	/* A single-line edit returns TRUE even when there is nothing to undo. */
+	if ((es->style & ES_READONLY) || !EDIT_EM_CanUndo(es))
+		return !(es->style & ES_MULTILINE);
 
 	ulength = lstrlenW(es->undo_text);
-
-	utext = HeapAlloc(GetProcessHeap(), 0, (ulength + 1) * sizeof(WCHAR));
-
-	lstrcpyW(utext, es->undo_text);
+	if (ulength)
+	{
+		utext = HeapAlloc(GetProcessHeap(), 0, (ulength + 1) * sizeof(WCHAR));
+		if (!utext) return FALSE;
+		memcpy(utext, es->undo_text, (ulength + 1) * sizeof(WCHAR));
+	}
 
 	TRACE("before UNDO:insertion length = %d, deletion buffer = %s\n",
 		     es->undo_insert_count, debugstr_w(utext));
@@ -3086,11 +3096,13 @@ static BOOL EDIT_EM_Undo(EDITSTATE *es)
 	EDIT_EM_SetSel(es, es->undo_position, es->undo_position + es->undo_insert_count, FALSE);
 	EDIT_EM_EmptyUndoBuffer(es);
 	EDIT_EM_ReplaceSel(es, TRUE, utext, ulength, TRUE, TRUE);
-	EDIT_EM_SetSel(es, es->undo_position, es->undo_position + es->undo_insert_count, FALSE);
+	HeapFree(GetProcessHeap(), 0, utext);
+	if (!IsWindow(hwnd)) return TRUE;
+	/* Restore the original selection even if the text limit truncated the insertion. */
+	EDIT_EM_SetSel(es, es->undo_position, es->undo_position + ulength, FALSE);
         /* send the notification after the selection start and end are set */
         if (!notify_parent(es, EN_CHANGE)) return TRUE;
 	EDIT_EM_ScrollCaret(es);
-	HeapFree(GetProcessHeap(), 0, utext);
 
 	TRACE("after UNDO:insertion length = %d, deletion buffer = %s\n",
 			es->undo_insert_count, debugstr_w(es->undo_text));
@@ -3883,11 +3895,12 @@ static DWORD get_font_margins(HDC hdc, const TEXTMETRICW *tm, BOOL unicode)
 static void EDIT_UpdateImmCompositionFont(EDITSTATE *es)
 {
     LOGFONTW composition_font;
-    HIMC himc = ImmGetContext(es->hwndSelf);
+    HWND hwnd = es->hwndSelf;
+    HIMC himc = ImmGetContext(hwnd);
     if (!himc) return;
     GetObjectW(es->font, sizeof(LOGFONTW), &composition_font);
     ImmSetCompositionFontW(himc, &composition_font);
-    ImmReleaseContext(es->hwndSelf, himc);
+    ImmReleaseContext(hwnd, himc);
 }
 
 /*********************************************************************
@@ -4374,6 +4387,7 @@ static void EDIT_GetResultStr(EDITSTATE *es)
     WCHAR *str = NULL;
     LONG size;
 
+    if (es->style & ES_READONLY) return;
     if (!(himc = ImmGetContext(es->hwndSelf))) return;
     size = ImmGetCompositionStringW(himc, GCS_RESULTSTR, NULL, 0);
     if (size > 0 && (str = HeapAlloc(GetProcessHeap(), 0, size)))
@@ -4381,7 +4395,12 @@ static void EDIT_GetResultStr(EDITSTATE *es)
     ImmReleaseContext(es->hwndSelf, himc);
 
     if (!str) return;
-    if (size > 0) EDIT_EM_ReplaceSel(es, TRUE, str, size / sizeof(WCHAR), TRUE, TRUE);
+    if (size > 0)
+    {
+        /* A counted NUL must not truncate the text following the selection. */
+        UINT len = wcsnlen(str, size / sizeof(WCHAR));
+        if (len) EDIT_EM_ReplaceSel(es, TRUE, str, len, TRUE, TRUE);
+    }
     HeapFree(GetProcessHeap(), 0, str);
 }
 
@@ -5105,7 +5124,8 @@ LRESULT EditWndProc_common( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, B
 	case WM_IME_SETCONTEXT:
 		NtUserGetCaretPos(&pt);
 		EDIT_UpdateImmCompositionWindow(es, pt.x, pt.y);
-		EDIT_UpdateImmCompositionFont(es);
+		/* IMN_SETCOMPOSITIONWINDOW can destroy the edit. */
+		if (IsWindow(hwnd)) EDIT_UpdateImmCompositionFont(es);
 		break;
 
 	case WM_IME_COMPOSITION:
