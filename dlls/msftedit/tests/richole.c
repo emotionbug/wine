@@ -181,10 +181,37 @@ static void test_Interfaces(void)
     ITextSelection_Release(txtsel);
 }
 
+static void test_unicode_input(void)
+{
+    HWND hwnd = new_window(MSFTEDIT_CLASS, 0, NULL);
+    WCHAR text[8];
+
+    ok(SendMessageW(hwnd, WM_UNICHAR, UNICODE_NOCHAR, 0), "Missing WM_UNICHAR support.\n");
+    SetWindowTextW(hwnd, L"123");
+    SendMessageW(hwnd, EM_SETSEL, 1, 2);
+    SendMessageW(hwnd, EM_SETLIMITTEXT, 3, 0);
+    SendMessageW(hwnd, WM_UNICHAR, 0x1f643, 1);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    todo_wine ok(!lstrcmpW(text, L"123"), "Got %s\n", wine_dbgstr_w(text));
+    todo_wine ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 2), "Selection changed.\n");
+
+    SendMessageW(hwnd, EM_SETLIMITTEXT, 4, 0);
+    SendMessageW(hwnd, WM_UNICHAR, 0x10fffd, 1);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    todo_wine ok(!lstrcmpW(text, L"1\xdbff\xdffd" L"3"), "Got %s\n", wine_dbgstr_w(text));
+
+    SetWindowTextW(hwnd, L"");
+    SendMessageW(hwnd, WM_IME_CHAR, 0xd55c, 1);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"\xd55c"), "Got %s\n", wine_dbgstr_w(text));
+    DestroyWindow(hwnd);
+}
+
 START_TEST(richole)
 {
     msftedit_hmodule = LoadLibraryA("msftedit.dll");
     ok(msftedit_hmodule != NULL, "error: %d\n", (int) GetLastError());
 
     test_Interfaces();
+    test_unicode_input();
 }

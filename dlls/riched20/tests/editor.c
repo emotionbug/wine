@@ -6538,6 +6538,14 @@ static void test_WM_CHAR(void)
 
     DestroyWindow(hwnd);
 
+    hwnd = new_windowW(RICHEDIT_CLASS20W, 0, NULL);
+    SetWindowTextW(hwnd, L"abcd");
+    SendMessageW(hwnd, EM_SETSEL, 1, 3);
+    todo_wine ok(!SendMessageW(hwnd, WM_UNICHAR, UNICODE_NOCHAR, 0), "Unexpected WM_UNICHAR support.\n");
+    SendMessageW(hwnd, WM_UNICHAR, 'a', 1);
+    todo_wine ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection changed.\n");
+    DestroyWindow(hwnd);
+
     /* ES_LOWERCASE affects typing, not programmatic text changes. */
     hwnd = CreateWindowW(RICHEDIT_CLASS20W, NULL, WS_POPUP | ES_LOWERCASE,
                          0, 0, 200, 60, NULL, NULL, hmoduleRichEdit, NULL);
@@ -6569,6 +6577,16 @@ static void test_dbcs_input(void)
         skip("No DBCS input for code page %lu.\n", cp);
         return;
     }
+    hwnd = new_richeditW(NULL);
+    SendMessageW(hwnd, WM_IME_CHAR, MAKEWORD(bytes[1], bytes[0]), 1);
+    SendMessageW(hwnd, WM_CHAR, MAKEWORD(bytes[1], bytes[0]), 1);
+    SendMessageW(hwnd, WM_IME_CHAR, 0xff11, 1);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    todo_wine
+    ok(text[0] == ch && text[1] == MAKEWORD(bytes[1], bytes[0]) && text[2] == 0xff11 && !text[3],
+       "Got %s\n", wine_dbgstr_w(text));
+    DestroyWindow(hwnd);
+
     gt.cb = sizeof(text);
     gt.codepage = 1200;
     for (i = 0; i < 2; ++i)
