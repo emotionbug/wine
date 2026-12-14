@@ -295,16 +295,13 @@ done:
     return object->local ? STATUS_SUCCESS : STATUS_NO_MEMORY;
 }
 
-/* free a d3dkmt local object handle */
-static void free_object_handle( struct d3dkmt_object *object )
+static void free_object_handle_locked( struct d3dkmt_object *object )
 {
     unsigned int index = handle_to_index( object->local );
 
-    pthread_mutex_lock( &d3dkmt_lock );
     assert( objects + index < objects_end && objects[index] == object );
     objects[index] = NULL;
     object->local = 0;
-    pthread_mutex_unlock( &d3dkmt_lock );
 }
 
 static struct d3dkmt_object *get_d3dkmt_object_locked( D3DKMT_HANDLE local, enum d3dkmt_type type )
@@ -461,7 +458,12 @@ static NTSTATUS d3dkmt_object_query( enum d3dkmt_type type, D3DKMT_HANDLE global
 static void d3dkmt_object_free( struct d3dkmt_object *object )
 {
     TRACE( "object %p/%#x, global %#x\n", object, object->local, object->global );
-    if (object->local) free_object_handle( object );
+    if (object->local)
+    {
+        pthread_mutex_lock( &d3dkmt_lock );
+        free_object_handle_locked( object );
+        pthread_mutex_unlock( &d3dkmt_lock );
+    }
     if (object->handle) NtClose( object->handle );
     free( object );
 }
@@ -969,9 +971,13 @@ NTSTATUS WINAPI NtGdiDdDDICreateDevice( D3DKMT_CREATEDEVICE *desc )
     if (desc->Flags.LegacyMode || desc->Flags.RequestVSync || desc->Flags.DisableGpuTimeout) FIXME( "Flags unsupported.\n" );
 
     pthread_mutex_lock( &d3dkmt_lock );
-    if ((adapter_luid = get_adapter_luid( desc->hAdapter ))) luid = *adapter_luid;
+    if (!(adapter_luid = get_adapter_luid( desc->hAdapter )))
+    {
+        pthread_mutex_unlock( &d3dkmt_lock );
+        return STATUS_INVALID_PARAMETER;
+    }
+    luid = *adapter_luid;
     pthread_mutex_unlock( &d3dkmt_lock );
-    if (!adapter_luid) return STATUS_INVALID_PARAMETER;
 
     if ((status = d3dkmt_device_alloc( &luid, &device ))) return status;
 
@@ -979,23 +985,41 @@ NTSTATUS WINAPI NtGdiDdDDICreateDevice( D3DKMT_CREATEDEVICE *desc )
     return STATUS_SUCCESS;
 }
 
+/* Called with d3dkmt_lock held. */
+static void release_vidpn_sources( D3DKMT_HANDLE device )
+{
+    struct d3dkmt_vidpn_source *source, *next;
+
+    LIST_FOR_EACH_ENTRY_SAFE( source, next, &d3dkmt_vidpn_sources, struct d3dkmt_vidpn_source, entry )
+    {
+        if (source->device != device) continue;
+        list_remove( &source->entry );
+        free( source );
+    }
+}
+
 /******************************************************************************
  *           NtGdiDdDDIDestroyDevice    (win32u.@)
  */
 NTSTATUS WINAPI NtGdiDdDDIDestroyDevice( const D3DKMT_DESTROYDEVICE *desc )
 {
-    D3DKMT_SETVIDPNSOURCEOWNER set_owner_desc = {0};
-    struct d3dkmt_device *device;
+    struct d3dkmt_object *object;
 
     TRACE( "(%p)\n", desc );
 
-    if (!desc || !desc->hDevice) return STATUS_INVALID_PARAMETER;
-    if (!(device = get_d3dkmt_device( desc->hDevice ))) return STATUS_INVALID_PARAMETER;
+    if (!desc) return STATUS_INVALID_PARAMETER;
 
-    set_owner_desc.hDevice = desc->hDevice;
-    NtGdiDdDDISetVidPnSourceOwner( &set_owner_desc );
+    /* Don't let another thread take ownership again before the handle is removed. */
+    pthread_mutex_lock( &d3dkmt_lock );
+    if ((object = get_d3dkmt_object_locked( desc->hDevice, D3DKMT_DEVICE )))
+    {
+        release_vidpn_sources( object->local );
+        free_object_handle_locked( object );
+    }
+    pthread_mutex_unlock( &d3dkmt_lock );
+    if (!object) return STATUS_INVALID_PARAMETER;
 
-    d3dkmt_device_free( device );
+    d3dkmt_device_free( CONTAINING_RECORD( object, struct d3dkmt_device, obj ) );
     return STATUS_SUCCESS;
 }
 
@@ -1127,7 +1151,7 @@ NTSTATUS WINAPI NtGdiDdDDISetQueuedLimit( D3DKMT_SETQUEUEDLIMIT *desc )
  */
 NTSTATUS WINAPI NtGdiDdDDISetVidPnSourceOwner( const D3DKMT_SETVIDPNSOURCEOWNER *desc )
 {
-    struct d3dkmt_vidpn_source *source, *source2;
+    struct d3dkmt_vidpn_source *source;
     const LUID *luid;
     BOOL found;
     UINT i;
@@ -1197,15 +1221,7 @@ NTSTATUS WINAPI NtGdiDdDDISetVidPnSourceOwner( const D3DKMT_SETVIDPNSOURCEOWNER 
     /* Remove owner */
     if (!desc->VidPnSourceCount && !desc->pType && !desc->pVidPnSourceId)
     {
-        LIST_FOR_EACH_ENTRY_SAFE( source, source2, &d3dkmt_vidpn_sources, struct d3dkmt_vidpn_source, entry )
-        {
-            if (source->device == desc->hDevice)
-            {
-                list_remove( &source->entry );
-                free( source );
-            }
-        }
-
+        release_vidpn_sources( desc->hDevice );
         pthread_mutex_unlock( &d3dkmt_lock );
         return STATUS_SUCCESS;
     }
