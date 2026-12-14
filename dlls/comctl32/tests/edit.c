@@ -953,6 +953,11 @@ static LRESULT CALLBACK edit3_wnd_procA(HWND hWnd, UINT msg, WPARAM wParam, LPAR
     switch (msg)
     {
         case WM_COMMAND:
+            if (HIWORD(wParam) && HIWORD(wParam) == GetWindowLongPtrA(hWnd, GWLP_USERDATA))
+            {
+                SetWindowLongPtrA(hWnd, GWLP_USERDATA, 0);
+                SetWindowTextA((HWND)lParam, "new");
+            }
             switch (HIWORD(wParam))
             {
                 case EN_MAXTEXT:
@@ -1153,6 +1158,23 @@ static void test_edit_control_3(void)
     len = SendMessageA(hWnd, WM_GETTEXTLENGTH, 0, 0);
     ok(lstrlenA(str) == len, "text shouldn't have been truncated\n");
     test_notify(1, 0, 1);
+
+    /* A notification handler can replace the text during input or undo. */
+    SetWindowTextA(hWnd, "1234567");
+    SendMessageA(hWnd, EM_SETSEL, 1, 3);
+    SetWindowLongPtrA(hParent, GWLP_USERDATA, EN_MAXTEXT);
+    SendMessageA(hWnd, WM_CHAR, '7', 1);
+    GetWindowTextA(hWnd, text, sizeof(text));
+    ok(!strcmp(text, "new"), "Got %s after EN_MAXTEXT.\n", wine_dbgstr_a(text));
+
+    SetWindowTextA(hWnd, "1234");
+    SendMessageA(hWnd, EM_SETSEL, 1, 3);
+    SendMessageA(hWnd, WM_CHAR, '7', 1);
+    SetWindowLongPtrA(hParent, GWLP_USERDATA, EN_CHANGE);
+    SendMessageA(hWnd, EM_UNDO, 0, 0);
+    GetWindowTextA(hWnd, text, sizeof(text));
+    ok(!strcmp(text, "new"), "Got %s after EN_CHANGE.\n", wine_dbgstr_a(text));
+    ok(!SendMessageA(hWnd, EM_GETSEL, 0, 0), "Undo selected unrelated text.\n");
 
     DestroyWindow(hWnd);
 
@@ -3206,6 +3228,11 @@ static void test_EM_GETHANDLE(void)
     ok((r == lstrlenA(str1)) && !lstrcmpA(current, str1),
         "Unexpected retval %d and text \"%s\" (expected %d and \"%s\")\n", r, current, lstrlenA(str1), str1);
 
+    /* Cancelled preedit must not leave the application's buffer locked. */
+    SendMessageA(hEdit, WM_IME_COMPOSITION, 0, GCS_COMPSTR);
+    SendMessageA(hEdit, WM_IME_COMPOSITION, 0, 0);
+    ok(!(LocalFlags(hmem) & LMEM_LOCKCOUNT), "Handle still locked after preedit.\n");
+
     /* Application altered buffer contents, see if WM_GETTEXTLENGTH/WM_GETTEXT pick that up. */
     buffer = LocalLock(hmem);
     ok(buffer != NULL, "got %p (expected != NULL)\n", buffer);
@@ -3754,6 +3781,14 @@ static void test_input_restrictions(void)
     ok(!SendMessageW(hwnd, EM_CANUNDO, 0, 0), "Unexpected undo record.\n");
     SendMessageW(hwnd, EM_UNDO, 0, 0);
     ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Empty undo moved the caret.\n");
+
+    /* The limit falls between the two halves of a supplementary character. */
+    SetWindowTextW(hwnd, L"1234");
+    SendMessageW(hwnd, EM_SETLIMITTEXT, 4, 0);
+    SendMessageW(hwnd, EM_SETSEL, 1, 3);
+    SendMessageW(hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"7\xd83d\xde00");
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!wcscmp(text, L"174"), "Got %s after truncation.\n", wine_dbgstr_w(text));
     DestroyWindow(hwnd);
 
     /* WM_SETTEXT can leave more text than fits in the control. */
