@@ -1626,10 +1626,10 @@ static BOOL editor_remove_ime_text( ME_TextEditor *editor )
 
     /* The selection can move independently of the composition. */
     cursor_from_char_ofs( editor, editor->ime_start, &start );
-    editor->ime_len = 0;
     editor->nUndoMode = umIgnore;
     ME_InternalDeleteText( editor, &start, len, TRUE );
     editor->nUndoMode = mode;
+    editor->ime_len = 0;
     editor->nModifyStep = 1;
     return TRUE;
 }

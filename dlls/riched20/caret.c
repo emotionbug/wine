@@ -304,7 +304,7 @@ BOOL ME_InternalDeleteText(ME_TextEditor *editor, ME_Cursor *start,
   /* Prevent deletion past last end of paragraph run. */
   nChars = min(nChars, text_len - nOfs);
   /* Rolling back a preedit in an empty paragraph must preserve its format. */
-  if (nChars == text_len && !(bForce && editor->nUndoMode == umIgnore)) delete_all = TRUE;
+  if (nChars == text_len && !(bForce && editor->ime_len)) delete_all = TRUE;
   start_para = c.para;
 
   if (!bForce)
