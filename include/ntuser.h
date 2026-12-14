@@ -662,6 +662,7 @@ enum wine_internal_message
 #define IMN_WINE_SET_OPEN_STATUS  0x000f
 #define IMN_WINE_SET_COMP_STRING  0x0010
 #define IMN_WINE_SET_PREEDIT_STATE 0x0011
+#define IMN_WINE_ACTIVATE_LAYOUT   0x0012
 
 /* Discard an old composition without changing the input method's open status. */
 #define WINE_IME_STATUS_DEACTIVATE 2
@@ -675,6 +676,7 @@ enum wine_ime_call
     WINE_IME_TO_ASCII_EX,
     WINE_IME_POST_UPDATE,  /* for the user drivers */
     WINE_IME_SET_OPEN_LAYOUT,
+    WINE_IME_POST_STATUS,
 };
 
 /* NtUserImeDriverCall params */

@@ -416,6 +416,7 @@ struct x11drv_thread_data
     HWND     last_focus;           /* last window that had focus */
     HWND     keymapnotify_hwnd;    /* window that should receive modifier release events */
     XIM      xim;                  /* input method */
+    XIMStyle xim_style;            /* style negotiated with this input method */
     HWND     last_xic_hwnd;        /* last xic window */
     XFontSet font_set;             /* international text drawing font set */
     Window   selection_wnd;        /* window used for selection interactions */
@@ -940,7 +941,7 @@ extern BOOL xim_in_compose_mode( HWND hwnd );
 extern BOOL xim_filter_event( struct x11drv_thread_data *thread, XEvent *event );
 extern void xim_set_result_string( HWND hwnd, XIC xic, const char *str, UINT count );
 extern void xim_destroy_ic( struct x11drv_win_data *data );
-extern XIC X11DRV_get_ic( HWND hwnd );
+extern XIC X11DRV_get_ic( struct x11drv_win_data *data );
 extern void xim_set_focus( HWND hwnd, BOOL focus );
 
 #define XEMBED_MAPPED  (1 << 0)

@@ -1279,18 +1279,8 @@ static const WORD xfree86_vendor_key_vkey[256] =
 
 /* Returns the Windows virtual key code associated with the X event <e> */
 /* kbd_section must be held */
-static WORD EVENT_event_to_vkey( XIC xic, XKeyEvent *e)
+static WORD keysym_to_vkey( XKeyEvent *e, KeySym keysym )
 {
-    KeySym keysym = 0;
-    Status status;
-    char buf[24];
-
-    /* Clients should pass only KeyPress events to XmbLookupString */
-    if (xic && e->type == KeyPress)
-        XmbLookupString(xic, e, buf, sizeof(buf), &keysym, &status);
-    else
-        XLookupString(e, buf, sizeof(buf), &keysym, NULL);
-
     if ((e->state & NumLockMask) &&
         (keysym == XK_KP_Separator || keysym == XK_KP_Decimal ||
          (keysym >= XK_KP_0 && keysym <= XK_KP_9)))
@@ -1306,6 +1296,16 @@ static WORD EVENT_event_to_vkey( XIC xic, XKeyEvent *e)
     TRACE_(key)("e->keycode = %u\n", e->keycode);
 
     return keyc2vkey[e->keycode];
+}
+
+/* Synthetic keycode probes must not consume a pending XIM commit. */
+static WORD EVENT_event_to_vkey( XKeyEvent *e )
+{
+    KeySym keysym = 0;
+    char buf[24];
+
+    XLookupString( e, buf, sizeof(buf), &keysym, NULL );
+    return keysym_to_vkey( e, keysym );
 }
 
 
@@ -1532,7 +1532,7 @@ BOOL X11DRV_KeyEvent( HWND hwnd, XEvent *xev )
     WORD vkey = 0, scan;
     DWORD dwFlags;
     int ascii_chars;
-    XIC xic = X11DRV_get_ic( hwnd );
+    XIC xic;
     DWORD event_time = EVENT_x11_time_to_win32_time(event->time);
     struct x11drv_win_data *data;
     Status status = 0;
@@ -1540,14 +1540,12 @@ BOOL X11DRV_KeyEvent( HWND hwnd, XEvent *xev )
     TRACE_(key)("type %d, window %lx, state 0x%04x, keycode %u\n",
 		event->type, event->window, event->state, event->keycode);
 
-    if (event->type == KeyPress && (data = get_win_data( hwnd )))
-    {
-        window_set_user_time( data, event->time, FALSE );
-        release_win_data( data );
-    }
+    data = event->type == KeyPress ? get_win_data( hwnd ) : NULL;
+    if (data) window_set_user_time( data, event->time, FALSE );
 
-    /* Clients should pass only KeyPress events to XmbLookupString */
-    if (xic && event->type == KeyPress)
+    /* A physical key bypassing XFilterEvent must also bypass the IC lookup.
+     * Keycode zero still needs to drain the input method's commit. */
+    if ((xic = X11DRV_get_ic( data )) && (!event->keycode || data->xim_himc))
     {
         ascii_chars = XmbLookupString(xic, event, buf, sizeof(buf), &keysym, &status);
         TRACE_(key)("XmbLookupString needs %i byte(s)\n", ascii_chars);
@@ -1556,6 +1554,7 @@ BOOL X11DRV_KeyEvent( HWND hwnd, XEvent *xev )
             Str = malloc( ascii_chars );
             if (Str == NULL)
             {
+                release_win_data( data );
                 ERR_(key)("Failed to allocate memory!\n");
                 return FALSE;
             }
@@ -1564,10 +1563,11 @@ BOOL X11DRV_KeyEvent( HWND hwnd, XEvent *xev )
     }
     else
         ascii_chars = XLookupString(event, buf, sizeof(buf), &keysym, NULL);
+    release_win_data( data );
 
     TRACE_(key)("nbyte = %d, status %d\n", ascii_chars, status);
 
-    if (status == XLookupChars)
+    if (status == XLookupChars || (!event->keycode && status == XLookupBoth))
     {
         xim_set_result_string( hwnd, xic, Str, ascii_chars );
         if (buf != Str)
@@ -1594,7 +1594,7 @@ BOOL X11DRV_KeyEvent( HWND hwnd, XEvent *xev )
         free( Str );
 
     scan = keyc2scan( event->keycode, event->state );
-    vkey = EVENT_event_to_vkey(xic,event);
+    vkey = keysym_to_vkey( event, keysym );
     /* X returns keycode 0 for composed characters */
     if (!vkey && ascii_chars) vkey = VK_NONAME;
 
@@ -2514,7 +2514,7 @@ UINT X11DRV_MapVirtualKeyEx( UINT wCode, UINT wMapType, HKL hkl )
                 if  ((keyc2vkey[keyc] & 0xFF) == wCode)
                 { /* We filter the extended bit, we don't know it */
                     e.keycode = keyc; /* Store it temporarily */
-                    if ((EVENT_event_to_vkey(0,&e) & 0xFF) != wCode) {
+                    if ((EVENT_event_to_vkey(&e) & 0xFF) != wCode) {
                         e.keycode = 0; /* Wrong one (ex: because of the NumLock
                                           state), so set it to 0, we'll find another one */
                     }
@@ -2785,6 +2785,8 @@ INT X11DRV_ToUnicodeEx( UINT virtKey, UINT scanCode, const BYTE *lpKeyState,
     int keyc;
     char buf[10];
     char *lpChar = buf;
+    struct x11drv_win_data *data;
+    unsigned int numlock_mask;
     HWND focus;
     XIC xic;
     Status status = 0;
@@ -2814,9 +2816,9 @@ INT X11DRV_ToUnicodeEx( UINT virtKey, UINT scanCode, const BYTE *lpKeyState,
         if (!focus) focus = get_active_window();
     }
     e.window = X11DRV_get_whole_window( focus );
-    xic = X11DRV_get_ic( focus );
 
     pthread_mutex_lock( &kbd_mutex );
+    numlock_mask = NumLockMask;
 
     if (lpKeyState[VK_SHIFT] & 0x80)
     {
@@ -2852,7 +2854,7 @@ INT X11DRV_ToUnicodeEx( UINT virtKey, UINT scanCode, const BYTE *lpKeyState,
           if  ((keyc2vkey[keyc] & 0xFF) == virtKey)
           { /* We filter the extended bit, we don't know it */
               e.keycode = keyc; /* Store it temporarily */
-              if ((EVENT_event_to_vkey(xic,&e) & 0xFF) != virtKey) {
+              if ((EVENT_event_to_vkey(&e) & 0xFF) != virtKey) {
                   e.keycode = 0; /* Wrong one (ex: because of the NumLock
                          state), so set it to 0, we'll find another one */
               }
@@ -2876,6 +2878,8 @@ INT X11DRV_ToUnicodeEx( UINT virtKey, UINT scanCode, const BYTE *lpKeyState,
             e.keycode = XKeysymToKeycode(e.display, XK_KP_Decimal);
     }
 
+    pthread_mutex_unlock( &kbd_mutex );
+
     /* Ctrl-Space generates space on Windows */
     if (e.state == ControlMask && virtKey == VK_SPACE)
     {
@@ -2887,7 +2891,6 @@ INT X11DRV_ToUnicodeEx( UINT virtKey, UINT scanCode, const BYTE *lpKeyState,
     if (!e.keycode && virtKey != VK_NONAME)
       {
 	WARN_(key)("Unknown virtual key %X !!!\n", virtKey);
-        pthread_mutex_unlock( &kbd_mutex );
 	return 0;
       }
     else TRACE_(key)("Found keycode %u\n",e.keycode);
@@ -2898,8 +2901,11 @@ INT X11DRV_ToUnicodeEx( UINT virtKey, UINT scanCode, const BYTE *lpKeyState,
     /* Clients should pass only KeyPress events to XmbLookupString,
      * e.type was set to KeyPress above.
      */
-    if (xic)
+    /* Only a real keycode-zero event may consume a queued XIM commit. */
+    data = e.keycode ? get_win_data( focus ) : NULL;
+    if ((xic = X11DRV_get_ic( data )))
     {
+        e.window = data->whole_window;
         ret = XmbLookupString(xic, &e, buf, sizeof(buf), &keysym, &status);
         TRACE_(key)("XmbLookupString needs %d byte(s)\n", ret);
         if (status == XBufferOverflow)
@@ -2908,7 +2914,7 @@ INT X11DRV_ToUnicodeEx( UINT virtKey, UINT scanCode, const BYTE *lpKeyState,
             if (lpChar == NULL)
             {
                 ERR_(key)("Failed to allocate memory!\n");
-                pthread_mutex_unlock( &kbd_mutex );
+                release_win_data( data );
                 return 0;
             }
             ret = XmbLookupString(xic, &e, lpChar, ret, &keysym, &status);
@@ -2916,6 +2922,7 @@ INT X11DRV_ToUnicodeEx( UINT virtKey, UINT scanCode, const BYTE *lpKeyState,
     }
     else
         ret = XLookupString(&e, buf, sizeof(buf), &keysym, NULL);
+    release_win_data( data );
 
     TRACE_(key)("nbyte = %d, status 0x%x\n", ret, status);
 
@@ -2992,7 +2999,7 @@ INT X11DRV_ToUnicodeEx( UINT virtKey, UINT scanCode, const BYTE *lpKeyState,
     else {  /* ret != 0 */
         /* We have a special case to handle : Shift + arrow, shift + home, ...
            X returns a char for it, but Windows doesn't. Let's eat it. */
-        if (!(e.state & NumLockMask)  /* NumLock is off */
+        if (!(e.state & numlock_mask)  /* NumLock is off */
             && (e.state & ShiftMask) /* Shift is pressed */
             && (keysym>=XK_KP_0) && (keysym<=XK_KP_9))
         {
@@ -3059,8 +3066,6 @@ INT X11DRV_ToUnicodeEx( UINT virtKey, UINT scanCode, const BYTE *lpKeyState,
 found:
     if (buf != lpChar)
         free( lpChar );
-
-    pthread_mutex_unlock( &kbd_mutex );
 
     /* Null-terminate the buffer, if there's room.  MSDN clearly states that the
        caller must not assume this is done, but some programs (e.g. Audiosurf) do. */
