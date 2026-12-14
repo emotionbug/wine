@@ -2534,6 +2534,19 @@ sub load_data()
         $category_table[$i] |= $category_table[$decomp_compat_table[$i]->[1]] & $ctype{"diacritic"};
     }
 
+    # Windows C1_DIGIT is based on Unicode 5.1, unlike MAP_FOLDDIGITS.
+    my $AGE = open_data_file( "ucd", "DerivedAge.txt" );
+    while (<$AGE>)
+    {
+        next unless /^([0-9A-F]+)(?:\.\.([0-9A-F]+))?\s*;\s*(\d+\.\d+)/;
+        next if $3 <= 5.1 || hex $1 >= 0x10000;
+        foreach my $i (hex $1 .. hex($2 || $1))
+        {
+            $category_table[$i] &= ~$ctype{"digit"} if defined $category_table[$i];
+        }
+    }
+    close $AGE;
+
     # load the composition exclusions
 
     my $EXCL = open_data_file( "ucd", "CompositionExclusions.txt" );

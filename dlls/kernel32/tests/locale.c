@@ -5331,6 +5331,7 @@ static void test_GetStringTypeW(void)
     static const WCHAR punct_special[] = {0x24, 0x2b, 0x3c, 0x3e, 0x5e, 0x60,
                                           0x7c, 0x7e, 0xa2, 0xbe, 0xd7, 0xf7};
     static const WCHAR digit_special[] = {0xb2, 0xb3, 0xb9};
+    static const WCHAR newer_digits[] = {0x0de6, 0x1a80, 0x1a90, 0xa9d0, 0xa9f0, 0xabf0};
     static const WCHAR lower_special[] = {0x2071, 0x207f};
     static const WCHAR cntrl_special[] = {0x070f, 0x200c, 0x200d,
                   0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e,
@@ -5401,6 +5402,12 @@ static void test_GetStringTypeW(void)
     GetStringTypeW(CT_CTYPE1, digit_special, 3, types);
     for (i = 0; i < 3; i++)
         ok(types[i] & C1_DIGIT || broken(types[i] == 0), "incorrect types returned for %x -> (%x doest not have = %x)\n",digit_special[i], types[i], C1_DIGIT);
+
+    /* These decimal digits were added after Unicode 5.1. */
+    ret = GetStringTypeW(CT_CTYPE1, newer_digits, ARRAY_SIZE(newer_digits), types);
+    ok(ret, "GetStringTypeW failed, error %lu\n", GetLastError());
+    for (i = 0; i < ARRAY_SIZE(newer_digits); i++)
+        ok(!(types[i] & C1_DIGIT), "Unexpected digit %04x, type %04x\n", newer_digits[i], types[i]);
 
     memset(types,0,sizeof(types));
     GetStringTypeW(CT_CTYPE1, lower_special, 2, types);
