@@ -6537,6 +6537,84 @@ static void test_WM_CHAR(void)
     ok(ret == 0, "WM_GETTEXT recovered incorrect string!\n");
 
     DestroyWindow(hwnd);
+
+    /* ES_LOWERCASE affects typing, not programmatic text changes. */
+    hwnd = CreateWindowW(RICHEDIT_CLASS20W, NULL, WS_POPUP | ES_LOWERCASE,
+                         0, 0, 200, 60, NULL, NULL, hmoduleRichEdit, NULL);
+    ok(hwnd != NULL, "CreateWindowW failed, error %lu\n", GetLastError());
+    SetWindowTextW(hwnd, L"AB");
+    SendMessageW(hwnd, EM_SETSEL, 1, 2);
+    SendMessageW(hwnd, WM_CHAR, 'C', 1);
+    SendMessageW(hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"D");
+    GetWindowTextA(hwnd, buffer, sizeof(buffer));
+    todo_wine ok(!strcmp(buffer, "AcD"), "Got text %s\n", wine_dbgstr_a(buffer));
+    DestroyWindow(hwnd);
+}
+
+static void test_dbcs_input(void)
+{
+    static const WCHAR ch = 0x4e00;
+    GETTEXTEX gt = {0};
+    WCHAR text[8];
+    char bytes[2];
+    DWORD cp;
+    HWND hwnd;
+    int i;
+
+    if (!GetLocaleInfoW(LOWORD(GetKeyboardLayout(0)), LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER,
+                        (WCHAR *)&cp, sizeof(cp) / sizeof(WCHAR))) cp = CP_ACP;
+    if (WideCharToMultiByte(cp, 0, &ch, 1, bytes, sizeof(bytes), NULL, NULL) != 2 ||
+        !IsDBCSLeadByteEx(cp, bytes[0]))
+    {
+        skip("No DBCS input for code page %lu.\n", cp);
+        return;
+    }
+    gt.cb = sizeof(text);
+    gt.codepage = 1200;
+    for (i = 0; i < 2; ++i)
+    {
+        hwnd = CreateWindowA("RichEdit20A", NULL, WS_POPUP | (i ? ES_NOIME : 0),
+                             0, 0, 200, 60, NULL, NULL, hmoduleRichEdit, NULL);
+        ok(hwnd != NULL, "Failed to create RichEdit20A, error %lu\n", GetLastError());
+        SendMessageA(hwnd, WM_CHAR, (BYTE)bytes[0], 1);
+        SendMessageA(hwnd, WM_CHAR, (BYTE)bytes[1], 1);
+        SendMessageA(hwnd, WM_IME_CHAR, MAKEWORD(bytes[1], bytes[0]), 1);
+        SendMessageA(hwnd, WM_CHAR, 'x', 1);
+        SendMessageA(hwnd, EM_GETTEXTEX, (WPARAM)&gt, (LPARAM)text);
+        todo_wine ok(!lstrcmpW(text, i ? L"x" : L"\x4e00\x4e00x"), "ES_NOIME %d: got %s\n", i, wine_dbgstr_w(text));
+        DestroyWindow(hwnd);
+    }
+}
+
+static void test_ime_selection(void)
+{
+    static const DWORD styles[] = {0, ES_READONLY, ES_NOIME, ES_SELFIME};
+    WCHAR text[16];
+    unsigned int i;
+    LRESULT sel;
+    HWND hwnd;
+
+    for (i = 0; i < ARRAY_SIZE(styles); i++)
+    {
+        winetest_push_context("style %#lx", styles[i]);
+        hwnd = CreateWindowW(RICHEDIT_CLASS20W, L"1234", WS_POPUP | styles[i],
+                             0, 0, 200, 60, NULL, NULL, hmoduleRichEdit, NULL);
+        ok(hwnd != NULL, "CreateWindowW failed, error %lu\n", GetLastError());
+        SendMessageW(hwnd, EM_SETSEL, 1, 3);
+        if (styles[i])
+        {
+            SendMessageW(hwnd, WM_IME_STARTCOMPOSITION, 0, 0);
+            SendMessageW(hwnd, WM_IME_COMPOSITION, 0, 0);
+        }
+        /* Ending a composition must not delete an unrelated selection. */
+        SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
+        GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+        todo_wine ok(!lstrcmpW(text, L"1234"), "Got text %s\n", wine_dbgstr_w(text));
+        sel = SendMessageW(hwnd, EM_GETSEL, 0, 0);
+        todo_wine ok(sel == MAKELONG(1, 3), "Got selection %u:%u\n", LOWORD(sel), HIWORD(sel));
+        DestroyWindow(hwnd);
+        winetest_pop_context();
+    }
 }
 
 static void test_EM_GETTEXTLENGTHEX(void)
@@ -9341,6 +9419,8 @@ START_TEST( editor )
 
   test_window_classes();
   test_WM_CHAR();
+  test_ime_selection();
+  test_dbcs_input();
   test_EM_FINDTEXT(FALSE);
   test_EM_FINDTEXT(TRUE);
   test_EM_GETLINE();
