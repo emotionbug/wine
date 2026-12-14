@@ -556,6 +556,7 @@ static void clear_ic( struct x11drv_win_data *data )
     clear_reset( data );
     data->xim_focus = NULL;
     data->xim_himc = NULL;
+    data->xic_focused = FALSE;
     data->xic = NULL;
 }
 
@@ -634,6 +635,17 @@ XIC X11DRV_get_ic( struct x11drv_win_data *data )
     return data->xic;
 }
 
+static void focus_ic( struct x11drv_win_data *data )
+{
+    XIC xic;
+
+    if (!data->xic_focused && (xic = X11DRV_get_ic( data )))
+    {
+        data->xic_focused = TRUE;
+        XSetICFocus( xic );
+    }
+}
+
 static void reset_ic( struct x11drv_win_data *data, BOOL complete )
 {
     BOOL callbacks = x11drv_thread_data()->xim_style & XIMPreeditCallbacks;
@@ -683,7 +695,7 @@ BOOL xim_filter_event( struct x11drv_thread_data *thread, XEvent *event )
 
     if (!(focus = get_focus())) return FALSE;
     if (!(data = get_win_data( NtUserGetAncestor( focus, GA_ROOT ) ))) return FALSE;
-    if (!data->xic || data->display != thread->display || data->whole_window != event->xkey.window)
+    if (data->display != thread->display || data->whole_window != event->xkey.window)
     {
         release_win_data( data );
         return FALSE;
@@ -692,6 +704,9 @@ BOOL xim_filter_event( struct x11drv_thread_data *thread, XEvent *event )
     himc = NtUserGetThreadState( UserThreadStateDefaultImeWindow ) ? NtUserGetWindowInputContext( focus ) : NULL;
     if (event->type == KeyPress)
     {
+        /* FocusIn can be ignored while a WM_STATE change is pending,
+         * or the input method may have connected after FocusIn. */
+        if (himc) focus_ic( data );
         /* Children share the top-level XIC, but not their compositions. */
         if (data->xim_himc && (focus != data->xim_focus || himc != data->xim_himc))
             reset_ic( data, FALSE );
@@ -759,13 +774,13 @@ done:
 void xim_set_focus( HWND hwnd, BOOL focus )
 {
     struct x11drv_win_data *data;
-    XIC xic;
 
     if (!(data = get_win_data( hwnd ))) return;
-    if ((xic = X11DRV_get_ic( data )))
+    if (focus) focus_ic( data );
+    else if (data->display == thread_display() && data->xic_focused)
     {
-        if (focus) XSetICFocus( xic );
-        else XUnsetICFocus( xic );
+        data->xic_focused = FALSE;
+        XUnsetICFocus( data->xic );
     }
     release_win_data( data );
 }

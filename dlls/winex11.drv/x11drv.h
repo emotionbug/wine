@@ -690,6 +690,7 @@ struct x11drv_win_data
     WCHAR      *xim_reset_text; /* already handled by IMM, until the next key on this IC */
     WCHAR      *preedit_text;   /* current XIM composition, if any */
     DWORD       preedit_cursor;
+    UINT        xic_focused : 1; /* XSetICFocus has been called on this IC */
     UINT        managed : 1;    /* is window managed? */
     UINT        embedded : 1;   /* is window an XEMBED client? */
     UINT        shaped : 1;     /* is window using a custom region shape? */
