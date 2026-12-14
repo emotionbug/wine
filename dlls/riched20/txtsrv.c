@@ -575,7 +575,7 @@ static const ITextServicesVtbl textservices_vtbl =
     THISCALL(fnTextSrv_TxGetCachedSize)
 };
 
-HRESULT create_text_services( IUnknown *outer, ITextHost *text_host, IUnknown **unk, BOOL emulate_10 )
+HRESULT create_text_services( IUnknown *outer, ITextHost *text_host, IUnknown **unk, enum rich_edit_version version )
 {
     struct text_services *services;
 
@@ -589,7 +589,7 @@ HRESULT create_text_services( IUnknown *outer, ITextHost *text_host, IUnknown **
     services->ITextServices_iface.lpVtbl = &textservices_vtbl;
     services->IRichEditOle_iface.lpVtbl = &re_ole_vtbl;
     services->ITextDocument2Old_iface.lpVtbl = &text_doc2old_vtbl;
-    services->editor = ME_MakeEditor( text_host, emulate_10 );
+    services->editor = ME_MakeEditor( text_host, version );
     services->editor->richole = &services->IRichEditOle_iface;
 
     if (outer) services->outer_unk = outer;
@@ -608,5 +608,5 @@ HRESULT create_text_services( IUnknown *outer, ITextHost *text_host, IUnknown **
  */
 HRESULT WINAPI CreateTextServices( IUnknown *outer, ITextHost *text_host, IUnknown **unk )
 {
-    return create_text_services( outer, text_host, unk, FALSE );
+    return create_text_services( outer, text_host, unk, RICHEDIT_20 );
 }

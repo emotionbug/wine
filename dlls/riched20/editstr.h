@@ -387,6 +387,7 @@ typedef struct tagME_TextEditor
 {
   ITextHost2 *texthost;
   unsigned int bEmulateVersion10 : 1;
+  unsigned int emulate_50 : 1;
   unsigned int in_place_active : 1;
   unsigned int have_texthost2 : 1;
   ME_TextBuffer *pBuffer;

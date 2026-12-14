@@ -3080,7 +3080,7 @@ static BOOL ME_ShowContextMenu(ME_TextEditor *editor, int x, int y)
     return TRUE;
 }
 
-ME_TextEditor *ME_MakeEditor(ITextHost *texthost, BOOL bEmulateVersion10)
+ME_TextEditor *ME_MakeEditor( ITextHost *texthost, enum rich_edit_version version )
 {
   ME_TextEditor *ed = malloc( sizeof(*ed) );
   int i;
@@ -3101,7 +3101,8 @@ ME_TextEditor *ME_MakeEditor(ITextHost *texthost, BOOL bEmulateVersion10)
     ed->have_texthost2 = FALSE;
   }
 
-  ed->bEmulateVersion10 = bEmulateVersion10;
+  ed->bEmulateVersion10 = version == RICHEDIT_10;
+  ed->emulate_50 = version == RICHEDIT_50;
   ed->in_place_active = FALSE;
   ed->total_rows = 0;
   ed->input_style = 0;

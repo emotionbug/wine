@@ -871,15 +871,15 @@ static const char *get_msg_name( UINT msg )
     return "";
 }
 
-static BOOL create_windowed_editor( HWND hwnd, CREATESTRUCTW *create, BOOL emulate_10 )
+static BOOL create_windowed_editor( HWND hwnd, CREATESTRUCTW *create, enum rich_edit_version version )
 {
-    struct host *host = host_create( hwnd, create, emulate_10 );
+    struct host *host = host_create( hwnd, create, version == RICHEDIT_10 );
     IUnknown *unk;
     HRESULT hr;
 
     if (!host) return FALSE;
 
-    hr = create_text_services( NULL, (ITextHost *)&host->ITextHost_iface, &unk, emulate_10 );
+    hr = create_text_services( NULL, (ITextHost *)&host->ITextHost_iface, &unk, version );
     if (FAILED( hr ))
     {
         ITextHost2_Release( &host->ITextHost_iface );
@@ -1101,7 +1101,7 @@ static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
             CREATESTRUCTW *pcs = (CREATESTRUCTW *)lparam;
 
             TRACE( "WM_NCCREATE: hwnd %p style 0x%08lx\n", hwnd, pcs->style );
-            return create_windowed_editor( hwnd, pcs, FALSE );
+            return create_windowed_editor( hwnd, pcs, RICHEDIT_20 );
         }
         else return DefWindowProcW( hwnd, msg, wparam, lparam );
     }
@@ -1562,6 +1562,8 @@ static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
 
 static LRESULT WINAPI RichEdit50WndProcW( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
 {
+    if (msg == WM_NCCREATE && !GetWindowLongPtrW( hwnd, 0 ))
+        return create_windowed_editor( hwnd, (CREATESTRUCTW *)lparam, RICHEDIT_50 );
     return RichEditWndProc_common( hwnd, msg, wparam, lparam, TRUE );
 }
 
@@ -1602,7 +1604,7 @@ LRESULT WINAPI RichEdit10ANSIWndProc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM
         CREATESTRUCTW *pcs = (CREATESTRUCTW *)lparam;
 
         TRACE( "WM_NCCREATE: hwnd %p style 0x%08lx\n", hwnd, pcs->style );
-        return create_windowed_editor( hwnd, pcs, TRUE );
+        return create_windowed_editor( hwnd, pcs, RICHEDIT_10 );
     }
     return RichEditANSIWndProc( hwnd, msg, wparam, lparam );
 }
