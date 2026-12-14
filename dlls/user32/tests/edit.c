@@ -883,6 +883,11 @@ static LRESULT CALLBACK edit3_wnd_procA(HWND hWnd, UINT msg, WPARAM wParam, LPAR
 {
     switch (msg) {
         case WM_COMMAND:
+            if (HIWORD(wParam) && HIWORD(wParam) == GetWindowLongPtrA(hWnd, GWLP_USERDATA))
+            {
+                SetWindowLongPtrA(hWnd, GWLP_USERDATA, 0);
+                SetWindowTextA((HWND)lParam, "new");
+            }
             switch (HIWORD(wParam)) {
                 case EN_MAXTEXT:
                     notifications.en_maxtext++;
@@ -1029,6 +1034,23 @@ static void test_edit_control_3(void)
     len = SendMessageA(hWnd, WM_GETTEXTLENGTH, 0, 0);
     ok(lstrlenA(str) == len, "text shouldn't have been truncated\n");
     test_notify(1, 0, 1);
+
+    /* A notification handler can replace the text during input or undo. */
+    SetWindowTextA(hWnd, "1234567");
+    SendMessageA(hWnd, EM_SETSEL, 1, 3);
+    SetWindowLongPtrA(hParent, GWLP_USERDATA, EN_MAXTEXT);
+    SendMessageA(hWnd, WM_CHAR, '7', 1);
+    GetWindowTextA(hWnd, text, sizeof(text));
+    ok(!strcmp(text, "new"), "Got %s after EN_MAXTEXT.\n", wine_dbgstr_a(text));
+
+    SetWindowTextA(hWnd, "1234");
+    SendMessageA(hWnd, EM_SETSEL, 1, 3);
+    SendMessageA(hWnd, WM_CHAR, '7', 1);
+    SetWindowLongPtrA(hParent, GWLP_USERDATA, EN_CHANGE);
+    SendMessageA(hWnd, EM_UNDO, 0, 0);
+    GetWindowTextA(hWnd, text, sizeof(text));
+    ok(!strcmp(text, "new"), "Got %s after EN_CHANGE.\n", wine_dbgstr_a(text));
+    ok(!SendMessageA(hWnd, EM_GETSEL, 0, 0), "Undo selected unrelated text.\n");
 
     DestroyWindow(hWnd);
 
@@ -3124,6 +3146,10 @@ static void test_EM_GETHANDLE(void)
     ok((r == lstrlenA(str1)) && !lstrcmpA(current, str1),
         "Unexpected retval %d and text \"%s\" (expected %d and \"%s\")\n", r, current, lstrlenA(str1), str1);
 
+    /* Cancelled preedit must leave the application's buffer accessible. */
+    SendMessageA(hEdit, WM_IME_COMPOSITION, 0, GCS_COMPSTR);
+    SendMessageA(hEdit, WM_IME_COMPOSITION, 0, 0);
+
     /* Application altered buffer contents, see if WM_GETTEXTLENGTH/WM_GETTEXT pick that up. */
     buffer = LocalLock(hmem);
     ok(buffer != NULL, "got %p (expected != NULL)\n", buffer);
@@ -3410,6 +3436,14 @@ static void test_number_input(void)
     ok(!SendMessageW(hwnd, EM_CANUNDO, 0, 0), "Unexpected undo record.\n");
     SendMessageW(hwnd, EM_UNDO, 0, 0);
     ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Empty undo moved the caret.\n");
+
+    /* The limit falls between the two halves of a supplementary character. */
+    SetWindowTextW(hwnd, L"1234");
+    SendMessageW(hwnd, EM_SETLIMITTEXT, 4, 0);
+    SendMessageW(hwnd, EM_SETSEL, 1, 3);
+    SendMessageW(hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"7\xd83d\xde00");
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!wcscmp(text, L"174"), "Got %s after truncation.\n", wine_dbgstr_w(text));
     DestroyWindow(hwnd);
 
     /* WM_SETTEXT can leave more text than fits in the control. */
@@ -3524,7 +3558,15 @@ static void test_edit_ime_result(void)
     SendMessageW(hwnd, WM_IME_COMPOSITION, 'a', GCS_RESULTSTR);
     GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
     ok(!wcscmp(text, L"1a5b64"), "Read-only text changed to %s.\n", wine_dbgstr_w(text));
+
+    /* DefWindowProc posts WM_CHAR. Lift the restriction before dispatch. */
+    SendMessageW(hwnd, EM_SETIMESTATUS, EMSIS_COMPOSITIONSTRING, 0);
+    SendMessageW(hwnd, WM_IME_COMPOSITION, 'a', GCS_RESULTSTR);
     SendMessageW(hwnd, EM_SETREADONLY, FALSE, 0);
+    while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!wcscmp(text, L"1a5b64"), "Read-only result was queued: %s.\n", wine_dbgstr_w(text));
+    SendMessageW(hwnd, EM_SETIMESTATUS, EMSIS_COMPOSITIONSTRING, EIMES_GETCOMPSTRATONCE);
 
     /* A result counting the terminator must not swallow the suffix. */
     context = ImmLockIMC(himc);
@@ -3548,6 +3590,11 @@ static void test_edit_ime_result(void)
     ok(ImmAssociateContext(hwnd, NULL) == himc, "Missing application context.\n");
     SendMessageW(hwnd, EM_SETREADONLY, FALSE, 0);
     ok(!ImmGetContext(hwnd), "Detached context was restored twice.\n");
+    SendMessageW(hwnd, EM_SETSEL, 1, 3);
+    SendMessageW(hwnd, WM_IME_COMPOSITION, 'a', GCS_RESULTSTR);
+    ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Detached result changed selection.\n");
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!wcscmp(text, L"1a5b64"), "Got %s after detached result.\n", wine_dbgstr_w(text));
 
 done:
     ImmAssociateContext(hwnd, saved);

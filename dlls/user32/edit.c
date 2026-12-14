@@ -80,6 +80,7 @@ typedef struct
 	BOOL is_unicode;		/* how the control was created */
 	LPWSTR text;			/* the actual contents of the control */
         UINT text_length;               /* cached length of text buffer (in WCHARs) - use get_text_length() to retrieve */
+	UINT text_revision;		/* detect replacements during parent notifications */
 	UINT buffer_size;		/* the size of the buffer in characters */
 	UINT buffer_limit;		/* the maximum size to which the buffer may grow in characters */
 	HFONT font;			/* NULL means standard system font */
@@ -1238,6 +1239,7 @@ static void EDIT_GetLineRect(EDITSTATE *es, INT line, INT scol, INT ecol, LPRECT
 static inline void text_buffer_changed(EDITSTATE *es)
 {
     es->text_length = (UINT)-1;
+    es->text_revision++;
 
     HeapFree( GetProcessHeap(), 0, es->logAttr );
     es->logAttr = NULL;
@@ -1288,7 +1290,7 @@ static void EDIT_LockBuffer(EDITSTATE *es)
  *	EDIT_UnlockBuffer
  *
  */
-static void EDIT_UnlockBuffer(EDITSTATE *es, BOOL force)
+static void EDIT_UnlockBuffer(EDITSTATE *es, BOOL force, BOOL get_handle)
 {
 	/* Edit window might be already destroyed */
 	if(!IsWindow(es->hwndSelf))
@@ -1305,7 +1307,7 @@ static void EDIT_UnlockBuffer(EDITSTATE *es, BOOL force)
 		ERR("es->text == 0 ... please report\n");
 		return;
 	}
-	if (force || (es->lock_count == 1)) {
+	if (force || es->lock_count == 1 || (get_handle && es->hloc32A)) {
 	    if (es->hloc32W) {
 		UINT countA = 0;
 		UINT countW = get_text_length(es) + 1;
@@ -1336,8 +1338,11 @@ static void EDIT_UnlockBuffer(EDITSTATE *es, BOOL force)
                     LocalUnlock(es->hloc32A);
 		}
 
-		LocalUnlock(es->hloc32W);
-		es->text = NULL;
+		/* A nested EM_GETHANDLE must not unlock the caller's buffer. */
+		if (force || es->lock_count == 1) {
+		    LocalUnlock(es->hloc32W);
+		    es->text = NULL;
+		}
 	    }
 	    else {
 		ERR("no buffer ... please report\n");
@@ -1364,7 +1369,7 @@ static BOOL EDIT_MakeFit(EDITSTATE *es, UINT size)
 	TRACE("trying to ReAlloc to %d+1 characters\n", size);
 
         /* Force edit to unlock its buffer. es->text now NULL */
-	EDIT_UnlockBuffer(es, TRUE);
+	EDIT_UnlockBuffer(es, TRUE, FALSE);
 
 	if (es->hloc32W) {
 	    UINT alloc_size = ROUND_TO_GROW((size + 1) * sizeof(WCHAR));
@@ -1720,10 +1725,10 @@ static BOOL EDIT_EM_LineScroll_internal(EDITSTATE *es, INT dx, INT dy)
 		/* force scroll info update */
 		EDIT_UpdateScrollInfo(es);
 	}
-	if (dx && !(es->flags & EF_HSCROLL_TRACK))
-		notify_parent(es, EN_HSCROLL);
+	if (dx && !(es->flags & EF_HSCROLL_TRACK) && !notify_parent(es, EN_HSCROLL))
+		return FALSE;
 	if (dy && !(es->flags & EF_VSCROLL_TRACK))
-		notify_parent(es, EN_VSCROLL);
+		return notify_parent(es, EN_VSCROLL);
 	return TRUE;
 }
 
@@ -1864,8 +1869,8 @@ static void EDIT_EM_ScrollCaret(EDITSTATE *es)
 		    /* check if we are going to move too far */
 		    if(es->x_offset + dx + ww > es->text_width)
 			dx = es->text_width - ww - es->x_offset;
-		    if(dx || dy || (es->y_offset && (es->line_count - es->y_offset < vlc)))
-			EDIT_EM_LineScroll_internal(es, dx, dy);
+		    if ((dx || dy || (es->y_offset && (es->line_count - es->y_offset < vlc))) &&
+		        !EDIT_EM_LineScroll_internal(es, dx, dy)) return;
 		}
 	} else {
 		INT x;
@@ -2483,8 +2488,6 @@ static HLOCAL EDIT_EM_GetHandle(EDITSTATE *es)
 	    hLocal = es->hloc32A;
 	}
 
-        EDIT_UnlockBuffer(es, TRUE);
-
         /* The text buffer handle belongs to the app */
         es->hlocapp = hLocal;
 
@@ -2565,9 +2568,12 @@ static LRESULT EDIT_EM_GetSel(const EDITSTATE *es, PUINT start, PUINT end)
  *	FIXME: handle ES_OEMCONVERT here
  *
  */
-static void EDIT_EM_ReplaceSel(EDITSTATE *es, BOOL can_undo, const WCHAR *lpsz_replace, UINT strl,
+static BOOL EDIT_EM_ReplaceSel(EDITSTATE *es, BOOL can_undo, const WCHAR *lpsz_replace, UINT strl,
                                BOOL send_update, BOOL honor_limit)
 {
+	HWND hwnd = es->hwndSelf;
+	UINT revision = es->text_revision;
+	BOOL maxtext = FALSE;
 	UINT tl = get_text_length(es);
 	UINT utl;
 	UINT s;
@@ -2587,7 +2593,7 @@ static void EDIT_EM_ReplaceSel(EDITSTATE *es, BOOL can_undo, const WCHAR *lpsz_r
 
 	EDIT_InvalidateUniscribeData(es);
 	if ((s == e) && !strl)
-		return;
+		return FALSE;
 
 	ORDER_UINT(s, e);
 
@@ -2599,23 +2605,30 @@ static void EDIT_EM_ReplaceSel(EDITSTATE *es, BOOL can_undo, const WCHAR *lpsz_r
          * so that buffer limit is honored. */
 	if ((honor_limit) && (size > es->buffer_limit))
 	{
-		if (!notify_parent(es, EN_MAXTEXT)) return;
+		/* The parent may raise the limit, but changing the text or
+		 * selection invalidates the range we were about to replace. */
+		if (!notify_parent(es, EN_MAXTEXT) || revision != es->text_revision ||
+		    s != min(es->selection_start, es->selection_end) ||
+		    e != max(es->selection_start, es->selection_end)) return FALSE;
 		/* Buffer limit can be smaller than the actual length of text in combobox */
 		if (es->buffer_limit < (tl - (e-s)))
 			strl = 0;
-		else
-			strl = min(strl, es->buffer_limit - (tl - (e-s)));
+		else if (strl > es->buffer_limit - (tl - (e-s)))
+		{
+			strl = es->buffer_limit - (tl - (e-s));
+			if (strl && IS_SURROGATE_PAIR(lpsz_replace[strl - 1], lpsz_replace[strl])) strl--;
+		}
 	}
 
 	if (!EDIT_MakeFit(es, tl - (e - s) + strl))
-		return;
+		return FALSE;
 
 	if (e != s) {
 		/* there is something to be deleted */
 		TRACE("deleting stuff.\n");
 		bufl = e - s;
 		buf = HeapAlloc(GetProcessHeap(), 0, (bufl + 1) * sizeof(WCHAR));
-		if (!buf) return;
+		if (!buf) return FALSE;
 		memcpy(buf, es->text + s, bufl * sizeof(WCHAR));
 		buf[bufl] = 0; /* ensure 0 termination */
 		/* now delete */
@@ -2657,7 +2670,7 @@ static void EDIT_EM_ReplaceSel(EDITSTATE *es, BOOL can_undo, const WCHAR *lpsz_r
 			strl = 0;
 			e = s;
 			SetRectRgn(hrgn, 0, 0, 0, 0);
-			if (!notify_parent(es, EN_MAXTEXT)) return;
+			maxtext = TRUE;
 		}
 	}
 	else {
@@ -2667,14 +2680,17 @@ static void EDIT_EM_ReplaceSel(EDITSTATE *es, BOOL can_undo, const WCHAR *lpsz_r
 		/* remove chars that don't fit */
 		if (honor_limit && !(es->style & ES_AUTOHSCROLL) && (es->text_width > fw)) {
 			while ((es->text_width > fw) && strl) {
-				lstrcpyW(es->text + s + strl - 1, es->text + s + strl);
-				strl--;
+				UINT count = strl > 1 && IS_SURROGATE_PAIR(es->text[s + strl - 2],
+				                                          es->text[s + strl - 1]) ? 2 : 1;
+				memmove(es->text + s + strl - count, es->text + s + strl,
+				        (tl - s + 1) * sizeof(WCHAR));
+				strl -= count;
 				es->text_length = -1;
 				EDIT_InvalidateUniscribeData(es);
 				EDIT_CalcLineWidth_SL(es);
 			}
                         text_buffer_changed(es);
-			if (!notify_parent(es, EN_MAXTEXT)) return;
+			maxtext = TRUE;
 		}
 	}
 	
@@ -2746,6 +2762,13 @@ static void EDIT_EM_ReplaceSel(EDITSTATE *es, BOOL can_undo, const WCHAR *lpsz_r
 	}
 
 	EDIT_EM_SetSel(es, s, s, FALSE);
+	revision = es->text_revision;
+	/* Don't expose a partially updated selection or undo record. */
+	if (maxtext && (!notify_parent(es, EN_MAXTEXT) || revision != es->text_revision))
+	{
+		if (hrgn) DeleteObject(hrgn);
+		return FALSE;
+	}
 	es->flags |= EF_MODIFIED;
 	if (send_update) es->flags |= EF_UPDATE;
 	if (hrgn)
@@ -2756,18 +2779,21 @@ static void EDIT_EM_ReplaceSel(EDITSTATE *es, BOOL can_undo, const WCHAR *lpsz_r
 	else
             EDIT_UpdateText(es, NULL, TRUE);
 
+	if (!IsWindow(hwnd)) return FALSE;
 	EDIT_EM_ScrollCaret(es);
+	if (!IsWindow(hwnd)) return FALSE;
 
 	/* force scroll info update */
 	EDIT_UpdateScrollInfo(es);
 
-
         if(send_update || (es->flags & EF_UPDATE))
 	{
 	    es->flags &= ~EF_UPDATE;
-	    if (!notify_parent(es, EN_CHANGE)) return;
+	    if (!notify_parent(es, EN_CHANGE)) return FALSE;
 	}
 	EDIT_InvalidateUniscribeData(es);
+	/* Undo must not select part of text supplied by a notification handler. */
+	return revision == es->text_revision && es->selection_start == s && es->selection_end == s;
 }
 
 
@@ -2788,7 +2814,7 @@ static void EDIT_EM_SetHandle(EDITSTATE *es, HLOCAL hloc)
 		return;
 	}
 
-	EDIT_UnlockBuffer(es, TRUE);
+	EDIT_UnlockBuffer(es, TRUE, FALSE);
 
 	if(es->is_unicode)
 	{
@@ -3074,7 +3100,7 @@ static void EDIT_EM_SetWordBreakProc(EDITSTATE *es, void *wbp)
  */
 static BOOL EDIT_EM_Undo(EDITSTATE *es)
 {
-	HWND hwnd = es->hwndSelf;
+	BOOL replaced;
 	INT ulength;
 	LPWSTR utext = NULL;
 
@@ -3095,17 +3121,14 @@ static BOOL EDIT_EM_Undo(EDITSTATE *es)
 
 	EDIT_EM_SetSel(es, es->undo_position, es->undo_position + es->undo_insert_count, FALSE);
 	EDIT_EM_EmptyUndoBuffer(es);
-	EDIT_EM_ReplaceSel(es, TRUE, utext, ulength, TRUE, TRUE);
+	replaced = EDIT_EM_ReplaceSel(es, TRUE, utext, ulength, TRUE, TRUE);
 	HeapFree(GetProcessHeap(), 0, utext);
-	if (!IsWindow(hwnd)) return TRUE;
+	if (!replaced) return TRUE;
 	/* Restore the original selection even if the text limit truncated the insertion. */
 	EDIT_EM_SetSel(es, es->undo_position, es->undo_position + ulength, FALSE);
         /* send the notification after the selection start and end are set */
         if (!notify_parent(es, EN_CHANGE)) return TRUE;
 	EDIT_EM_ScrollCaret(es);
-
-	TRACE("after UNDO:insertion length = %d, deletion buffer = %s\n",
-			es->undo_insert_count, debugstr_w(es->undo_text));
 	return TRUE;
 }
 
@@ -3898,8 +3921,8 @@ static void EDIT_UpdateImmCompositionFont(EDITSTATE *es)
     HWND hwnd = es->hwndSelf;
     HIMC himc = ImmGetContext(hwnd);
     if (!himc) return;
-    GetObjectW(es->font, sizeof(LOGFONTW), &composition_font);
-    ImmSetCompositionFontW(himc, &composition_font);
+    if (GetObjectW(es->font ? es->font : GetStockObject(SYSTEM_FONT), sizeof(composition_font), &composition_font))
+        ImmSetCompositionFontW(himc, &composition_font);
     ImmReleaseContext(hwnd, himc);
 }
 
@@ -4383,19 +4406,19 @@ static LRESULT EDIT_EM_GetThumb(EDITSTATE *es)
 
 static void EDIT_GetResultStr(EDITSTATE *es)
 {
+    HWND hwnd = es->hwndSelf;
     HIMC himc;
     WCHAR *str = NULL;
     LONG size;
 
-    if (es->style & ES_READONLY) return;
-    if (!(himc = ImmGetContext(es->hwndSelf))) return;
+    if (!(himc = ImmGetContext(hwnd))) return;
     size = ImmGetCompositionStringW(himc, GCS_RESULTSTR, NULL, 0);
     if (size > 0 && (str = HeapAlloc(GetProcessHeap(), 0, size)))
         size = ImmGetCompositionStringW(himc, GCS_RESULTSTR, str, size);
-    ImmReleaseContext(es->hwndSelf, himc);
+    ImmReleaseContext(hwnd, himc);
 
     if (!str) return;
-    if (size > 0)
+    if (size > 0 && IsWindow(hwnd) && !(es->style & ES_READONLY))
     {
         /* A counted NUL must not truncate the text following the selection. */
         UINT len = wcsnlen(str, size / sizeof(WCHAR));
@@ -5129,6 +5152,8 @@ LRESULT EditWndProc_common( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, B
 		break;
 
 	case WM_IME_COMPOSITION:
+		/* Don't queue characters which could arrive after read-only is lifted. */
+		if ((lParam & GCS_RESULTSTR) && (es->style & ES_READONLY)) break;
 		/* Normally DefWindowProc delivers the result as WM_CHAR. Leave the
 		 * selection intact until a character is actually accepted. */
 		if ((lParam & GCS_RESULTSTR) && (es->ime_status & EIMES_GETCOMPSTRATONCE))
@@ -5169,8 +5194,8 @@ LRESULT EditWndProc_common( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, B
 		break;
 	}
 
-        if (IsWindow(hwnd) && es && msg != EM_GETHANDLE)
-            EDIT_UnlockBuffer(es, FALSE);
+        if (IsWindow(hwnd) && es)
+            EDIT_UnlockBuffer(es, FALSE, msg == EM_GETHANDLE);
 
         TRACE("hwnd=%p msg=%x (%s) -- 0x%08Ix\n", hwnd, msg, SPY_GetMsgName(msg, hwnd), result);
 
