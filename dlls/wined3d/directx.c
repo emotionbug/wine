@@ -115,6 +115,25 @@ HRESULT CDECL wined3d_output_take_ownership(const struct wined3d_output *output,
     }
 }
 
+HRESULT CDECL wined3d_output_wait_for_vblank(const struct wined3d_output *output)
+{
+    D3DKMT_WAITFORVERTICALBLANKEVENT desc;
+    NTSTATUS status;
+
+    TRACE("output %p.\n", output);
+
+    desc.hAdapter = output->kmt_adapter;
+    desc.hDevice = output->kmt_device;
+    desc.VidPnSourceId = output->vidpn_source_id;
+    if (!(status = D3DKMTWaitForVerticalBlankEvent(&desc)))
+        return S_OK;
+    if (status == STATUS_DEVICE_REMOVED)
+        return DXGI_ERROR_DEVICE_REMOVED;
+
+    WARN("Failed to wait for vertical blank, status %#lx.\n", status);
+    return DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
+}
+
 static void wined3d_output_cleanup(const struct wined3d_output *output)
 {
     D3DKMT_DESTROYDEVICE destroy_device_desc;

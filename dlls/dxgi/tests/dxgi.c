@@ -6025,6 +6025,12 @@ static void test_output_desc(void)
             hr = IDXGIOutput_GetDesc(output, &desc);
             ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
 
+            if (desc.AttachedToDesktop)
+            {
+                hr = IDXGIOutput_WaitForVBlank(output);
+                ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+            }
+
             monitor_info.cbSize = sizeof(monitor_info);
             ret = GetMonitorInfoW(desc.Monitor, (MONITORINFO *)&monitor_info);
             ok(ret, "Failed to get monitor info.\n");
