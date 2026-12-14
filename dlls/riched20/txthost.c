@@ -1001,6 +1001,7 @@ static HRESULT set_options( struct host *host, DWORD op, DWORD value, LRESULT *r
     if (change & ECO_READONLY)
     {
         host->props ^= TXTBIT_READONLY;
+        host->lead_byte = 0;
         props_mask |= TXTBIT_READONLY;
     }
     if (change & ECO_SAVESEL)
@@ -1135,7 +1136,7 @@ static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
     {
         WCHAR wc = wparam;
 
-        if (!unicode && (host->lead_byte || wparam >= 0x80))
+        if (!unicode && !(host->props & TXTBIT_READONLY) && (host->lead_byte || wparam >= 0x80))
         {
             char bytes[2];
             DWORD cp;
@@ -1171,9 +1172,25 @@ static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
             }
         }
         if (wc == '\r' && host->dialog_mode && host->emulate_10 && handle_dialog_enter( host )) break;
-        hr = ITextServices_TxSendMessage( host->text_srv, msg, wc, lparam, &res );
-        break;
+        wparam = wc;
     }
+    /* fall through */
+    case WM_UNICHAR:
+    case WM_IME_STARTCOMPOSITION:
+    case WM_IME_COMPOSITION:
+    case WM_IME_ENDCOMPOSITION:
+    case WM_CUT:
+    send_input:
+        /* The parent may destroy the control from EN_SELCHANGE or EN_CHANGE. */
+        host->notify_level++;
+        hr = ITextServices_TxSendMessage( host->text_srv, msg, wparam, lparam, &res );
+        if (!--host->notify_level && host->defer_release)
+        {
+            ITextHost2_Release( &host->ITextHost_iface );
+            return res;
+        }
+        break;
+
     case WM_INPUTLANGCHANGE:
     case WM_KILLFOCUS:
         host->lead_byte = 0;
@@ -1349,7 +1366,7 @@ static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
             if (host->dialog_mode && !host->emulate_10 && handle_dialog_enter( host )) break;
             /* fall through */
         default:
-            hr = ITextServices_TxSendMessage( host->text_srv, msg, wparam, lparam, &res );
+            goto send_input;
         }
         break;
 
