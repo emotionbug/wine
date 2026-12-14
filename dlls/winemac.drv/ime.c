@@ -69,7 +69,7 @@ UINT macdrv_ImeToAsciiEx( UINT vkey, UINT vsc, const BYTE *state, void *update )
     /* Find the Mac keycode corresponding to the scan code */
     for (keyc = 0; keyc < ARRAY_SIZE(thread_data->keyc2vkey); keyc++)
         if (thread_data->keyc2vkey[keyc] == vkey) break;
-    if (keyc >= ARRAY_SIZE(thread_data->keyc2vkey)) return 0;
+    if (keyc >= ARRAY_SIZE(thread_data->keyc2vkey)) return STATUS_NOT_IMPLEMENTED;
 
     TRACE( "flags %#x keyc %#x\n", flags, keyc );
 
