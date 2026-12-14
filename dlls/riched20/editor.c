@@ -2882,23 +2882,38 @@ static void replace_ime_text( ME_TextEditor *editor, WCHAR *str, int len, BOOL r
     ME_UpdateRepaint( editor, FALSE );
 }
 
+static void cancel_ime_composition( ME_TextEditor *editor )
+{
+    ME_Cursor start;
+
+    if (!editor->ime_len) return;
+
+    /* The selection may have moved since the last composition update. */
+    cursor_from_char_ofs( editor, editor->ime_start, &start );
+    ME_ContinueCoalescingTransaction( editor );
+    ME_InternalDeleteText( editor, &start, editor->ime_len, FALSE );
+    ME_CommitUndo( editor );
+    ME_UpdateRepaint( editor, FALSE );
+}
+
 static void handle_ime_composition( ME_TextEditor *editor, LPARAM flags )
 {
     DWORD index = (flags & GCS_RESULTSTR) ? GCS_RESULTSTR : GCS_COMPSTR;
     WCHAR buffer[64], *str = buffer;
-    LONG size = 0;
+    LONG size;
     HIMC context;
 
     if (!(flags & (GCS_RESULTSTR | GCS_COMPSTR))) return;
-    if ((context = ITextHost_TxImmGetContext( editor->texthost )))
-    {
-        size = ImmGetCompositionStringW( context, index, NULL, 0 );
-        if (size > (LONG)sizeof(buffer)) str = malloc( size );
-        if (size > 0 && (!str || ImmGetCompositionStringW( context, index, str, size ) != size))
-            size = -1;
-        ITextHost_TxImmReleaseContext( editor->texthost, context );
-    }
-    if (size >= 0) replace_ime_text( editor, str, size / sizeof(WCHAR), index == GCS_RESULTSTR );
+    if (!(context = ITextHost_TxImmGetContext( editor->texthost ))) return;
+
+    size = ImmGetCompositionStringW( context, index, NULL, 0 );
+    if (size > (LONG)sizeof(buffer)) str = malloc( size );
+    if (size > 0 && (!str || ImmGetCompositionStringW( context, index, str, size ) != size))
+        size = -1;
+    ITextHost_TxImmReleaseContext( editor->texthost, context );
+
+    if (!size) cancel_ime_composition( editor );
+    else if (size > 0) replace_ime_text( editor, str, size / sizeof(WCHAR), index == GCS_RESULTSTR );
     if (str != buffer) free( str );
 }
 
@@ -4277,17 +4292,7 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
         replace_ime_text( editor, NULL, 0, FALSE );
     else if (msg == WM_IME_COMPOSITION && lParam)
         handle_ime_composition( editor, lParam );
-    else if (editor->ime_len)
-    {
-        ME_Cursor start;
-
-        /* The selection may have moved since the last composition update. */
-        cursor_from_char_ofs( editor, editor->ime_start, &start );
-        ME_ContinueCoalescingTransaction( editor );
-        ME_InternalDeleteText( editor, &start, editor->ime_len, FALSE );
-        ME_CommitUndo( editor );
-        ME_UpdateRepaint( editor, FALSE );
-    }
+    else cancel_ime_composition( editor );
     return 0;
   case EM_GETOLEINTERFACE:
     IRichEditOle_AddRef( editor->richole );

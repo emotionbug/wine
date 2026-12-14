@@ -6647,6 +6647,61 @@ static void test_ime_selection(void)
     }
 }
 
+static void test_ime_cancel(void)
+{
+    static const WCHAR comp[] = {'x', 0xd83d, 0xde43};
+    HIMC context, previous;
+    WCHAR text[16];
+    LRESULT sel;
+    HWND hwnd;
+
+    /* Use an unfocused window so we can deliver the composition messages in order. */
+    hwnd = CreateWindowW(RICHEDIT_CLASS20W, L"1234", WS_POPUP, 0, 0, 200, 60,
+                         NULL, NULL, hmoduleRichEdit, NULL);
+    ok(hwnd != NULL, "CreateWindowW failed, error %lu\n", GetLastError());
+    context = ImmCreateContext();
+    if (!context)
+    {
+        win_skip("No input context available.\n");
+        DestroyWindow(hwnd);
+        return;
+    }
+    previous = ImmAssociateContext(hwnd, context);
+    if (!ImmSetCompositionStringW(context, SCS_SETSTR, comp, sizeof(comp), NULL, 0) ||
+        ImmGetCompositionStringW(context, GCS_COMPSTR, NULL, 0) != sizeof(comp))
+    {
+        win_skip("Cannot set the composition string.\n");
+        goto done;
+    }
+
+    SendMessageW(hwnd, EM_SETLIMITTEXT, 6, 0);
+    SendMessageW(hwnd, EM_SETSEL, 1, 1);
+    SendMessageW(hwnd, WM_IME_STARTCOMPOSITION, 0, 0);
+    SendMessageW(hwnd, WM_IME_COMPOSITION, comp[0], GCS_COMPSTR);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"1x234"), "Got %s\n", wine_dbgstr_w(text));
+
+    SendMessageW(hwnd, EM_SETSEL, 3, 5);
+    if (!ImmSetCompositionStringW(context, SCS_SETSTR, NULL, 0, NULL, 0) ||
+        ImmGetCompositionStringW(context, GCS_COMPSTR, NULL, 0))
+    {
+        win_skip("Cannot clear the composition string.\n");
+        goto done;
+    }
+    /* An empty preedit before END must remove only the displayed composition. */
+    SendMessageW(hwnd, WM_IME_COMPOSITION, 0, GCS_COMPSTR);
+    SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!lstrcmpW(text, L"1234"), "Got %s\n", wine_dbgstr_w(text));
+    sel = SendMessageW(hwnd, EM_GETSEL, 0, 0);
+    ok(sel == MAKELONG(2, 4), "Got selection %u:%u\n", LOWORD(sel), HIWORD(sel));
+
+done:
+    ImmAssociateContext(hwnd, previous);
+    ImmDestroyContext(context);
+    DestroyWindow(hwnd);
+}
+
 static void test_EM_GETTEXTLENGTHEX(void)
 {
     HWND hwnd;
@@ -9450,6 +9505,7 @@ START_TEST( editor )
   test_window_classes();
   test_WM_CHAR();
   test_ime_selection();
+  test_ime_cancel();
   test_dbcs_input();
   test_EM_FINDTEXT(FALSE);
   test_EM_FINDTEXT(TRUE);
