@@ -3756,7 +3756,6 @@ static void test_input_restrictions(void)
 
 static void test_ime(void)
 {
-    static const HKL korean_hkl = (HKL)0x04120412;
     WNDPROC old_proc;
     LRESULT lr;
     HIMC himc;
@@ -3843,7 +3842,7 @@ static void test_ime(void)
     /* Note that the following message loop is necessary to get the WM_CHAR messages because they
      * are posted. Same for the later message loops in this function. */
     while (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageA(&msg);
-    if (hkl == korean_hkl)
+    if (HIWORD(hkl) == 0x0412)
         ok_sequence(sequences, COMBINED_SEQ_INDEX, wm_ime_composition_korean_seq,
                     "korean WM_IME_COMPOSITION", TRUE);
     else
@@ -3867,7 +3866,7 @@ static void test_ime(void)
     ret = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
     ok(ret, "ImmNotifyIME failed.\n");
     while (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageA(&msg);
-    if (hkl == korean_hkl)
+    if (HIWORD(hkl) == 0x0412)
         ok_sequence(sequences, COMBINED_SEQ_INDEX, wm_ime_composition_korean_seq,
                     "Korean WM_IME_COMPOSITION with EIMES_GETCOMPSTRATONCE", TRUE);
     else
