@@ -59,12 +59,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, macos-15-intel, ubuntu-26.04]
+        os: [xcode-27, macos-15, macos-26, macos-15-intel, ubuntu-26.04]
         source: [baseline, candidate]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
       SOURCE: ${{ matrix.source }}
+      IMAGE: ${{ matrix.os }}
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
@@ -100,12 +101,18 @@ jobs:
             sudo apt-get install -y --no-install-recommends bison flex clang-21 lld-21 llvm-21 libfreetype-dev libfontconfig-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxcb-present-dev libxcb-dri3-dev libgl-dev libgnutls28-dev fonts-noto-cjk xvfb xauth
             echo /usr/lib/llvm-21/bin >> "$GITHUB_PATH"
           fi
-      - name: Compile native ARM64 modules (no Apple provisioning profile)
-        if: runner.arch == 'ARM64'
+      - name: Build and link ARM64 modules with the macOS 27 SDK
+        if: matrix.os == 'xcode-27'
         run: bash harness/.github/ci/wine.sh
-      - name: Build and run x86-64 Wine
-        if: runner.arch == 'X64'
+      - name: Compile ARM64 objects and PE modules against older SDKs
+        if: runner.arch == 'ARM64' && matrix.os != 'xcode-27'
         run: bash harness/.github/ci/wine.sh
+      - name: Build and run Intel Mac Wine
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: bash harness/.github/ci/wine.sh
+      - name: Build and run X11 Wine
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' bash harness/.github/ci/wine.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
