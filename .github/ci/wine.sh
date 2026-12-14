@@ -30,6 +30,9 @@ fi
 ../wine/configure "${options[@]}" > configure.log 2>&1 || { tail -80 configure.log; exit 1; }
 make -s -j"$jobs" "${targets[@]}" > build.log 2>&1 || { tail -100 build.log; exit 1; }
 if [[ $(uname -m) == arm64 ]]; then
+    # file(1) can succeed even when an input is missing.
+    lipo dlls/winemac.drv/winemac.so -verify_arch arm64
+    llvm-readobj --file-headers dlls/imm32/aarch64-windows/imm32.dll | grep 'Machine: IMAGE_FILE_MACHINE_ARM64 '
     file dlls/winemac.drv/winemac.so dlls/imm32/aarch64-windows/imm32.dll
     exit 0
 fi

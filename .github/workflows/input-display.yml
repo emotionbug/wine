@@ -84,7 +84,7 @@ jobs:
             brew install bison flex llvm lld freetype pkgconf
           else
             sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends bison flex clang lld llvm libfreetype-dev libfontconfig-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxcb-present-dev libgl-dev libgnutls28-dev fonts-noto-cjk xvfb xauth
+            sudo apt-get install -y --no-install-recommends bison flex clang lld llvm libfreetype-dev libfontconfig-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxcb-present-dev libxcb-dri3-dev libgl-dev libgnutls28-dev fonts-noto-cjk xvfb xauth
           fi
       - name: Compile native ARM64 modules (no Apple provisioning profile)
         if: runner.arch == 'ARM64'
