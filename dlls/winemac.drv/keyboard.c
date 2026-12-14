@@ -30,38 +30,10 @@
 
 #include "config.h"
 #include "macdrv.h"
+#include "wine/ime.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(keyboard);
 WINE_DECLARE_DEBUG_CHANNEL(key);
-
-static BOOL is_ime_hkl( HKL hkl )
-{
-    /* See https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-language-pack-default-values#input-method-editors */
-    switch (HIWORD(hkl))
-    {
-    case MAKELANGID(LANG_AMHARIC, SUBLANG_AMHARIC_ETHIOPIA): return TRUE;
-    case MAKELANGID(LANG_BENGALI, SUBLANG_BENGALI_INDIA): return TRUE;
-    case MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED): return TRUE;
-    case MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL): return TRUE;
-    case MAKELANGID(LANG_GUJARATI, SUBLANG_GUJARATI_INDIA): return TRUE;
-    case MAKELANGID(LANG_HINDI, SUBLANG_HINDI_INDIA): return TRUE;
-    case MAKELANGID(LANG_JAPANESE, SUBLANG_JAPANESE_JAPAN): return TRUE;
-    case MAKELANGID(LANG_KANNADA, SUBLANG_KANNADA_INDIA): return TRUE;
-    case MAKELANGID(LANG_KOREAN, SUBLANG_KOREAN): return TRUE;
-    case MAKELANGID(LANG_MALAYALAM, SUBLANG_MALAYALAM_INDIA): return TRUE;
-    case MAKELANGID(LANG_MARATHI, SUBLANG_MARATHI_INDIA): return TRUE;
-    case MAKELANGID(LANG_NEPALI, SUBLANG_NEPALI_NEPAL): return TRUE;
-    case MAKELANGID(LANG_ODIA, SUBLANG_ODIA_INDIA): return TRUE;
-    case MAKELANGID(LANG_PUNJABI, SUBLANG_PUNJABI_INDIA): return TRUE;
-    case MAKELANGID(LANG_TAMIL, SUBLANG_TAMIL_INDIA): return TRUE;
-    case MAKELANGID(LANG_TAMIL, SUBLANG_TAMIL_SRI_LANKA): return TRUE;
-    case MAKELANGID(LANG_TELUGU, SUBLANG_TELUGU_INDIA): return TRUE;
-    case MAKELANGID(LANG_TIGRINYA, SUBLANG_TIGRINYA_ETHIOPIA): return TRUE;
-    case MAKELANGID(LANG_VIETNAMESE, SUBLANG_VIETNAMESE_VIETNAM): return TRUE;
-    case MAKELANGID(LANG_YI, SUBLANG_YI_PRC): return TRUE;
-    default: return (HIWORD(hkl) & 0xf000) == 0xe000;
-    }
-}
 
 /* Indexed by Mac virtual keycode values defined above. */
 static const struct {
@@ -510,7 +482,7 @@ static void update_layout_list(void)
             layout = calloc(1, sizeof(*layout));
             layout->input_source = (TISInputSourceRef)CFRetain(input);
             layout->lang = lang;
-            if (is_ime_hkl(lang_hkl) && !index) layout->layout_id = 0; /* HKL has a builtin IME */
+            if (!index && wine_get_ime_layout(lang_hkl)) layout->layout_id = 0; /* HKL has a builtin IME */
             else if (!CFEqual(type, kTISTypeKeyboardLayout)) layout->layout_id = 0xe000 | next_layout_id++;
             else if (index) layout->layout_id = 0xf000 | next_layout_id++;
 
