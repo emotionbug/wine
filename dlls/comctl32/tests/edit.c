@@ -3715,6 +3715,45 @@ static LRESULT CALLBACK edit_ime_subclass_proc(HWND hwnd, UINT message, WPARAM w
     return ret;
 }
 
+static void test_input_restrictions(void)
+{
+    HWND hwnd = create_editcontrolW(ES_NUMBER | ES_AUTOHSCROLL, 0);
+    WCHAR text[16];
+    HIMC himc;
+
+    SetWindowTextW(hwnd, L"1234");
+    SendMessageW(hwnd, EM_SETSEL, 1, 3);
+    SendMessageW(hwnd, WM_IME_COMPOSITION, 0, GCS_COMPSTR);
+    SendMessageW(hwnd, WM_IME_COMPOSITION, 0, 0);
+    SendMessageW(hwnd, WM_CHAR, 0x4e00, 1);
+    SendMessageW(hwnd, WM_CHAR, 0x1a82, 1);
+    todo_wine ok(!SendMessageW(hwnd, WM_UNICHAR, UNICODE_NOCHAR, 0), "Unexpected WM_UNICHAR support.\n");
+    SendMessageW(hwnd, WM_UNICHAR, '5', 1);
+    todo_wine ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection changed.\n");
+    SendMessageW(hwnd, WM_CHAR, 0xff15, 1);
+    SendMessageW(hwnd, WM_CHAR, 0x0666, 1);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    todo_wine ok(!wcscmp(text, L"1\xff15\x0666" L"4"), "Got %s.\n", wine_dbgstr_w(text));
+    DestroyWindow(hwnd);
+
+    hwnd = create_editcontrolW(ES_PASSWORD, 0);
+    todo_wine ok(!ImmGetContext(hwnd), "Password edit has an input context.\n");
+    SendMessageW(hwnd, EM_SETPASSWORDCHAR, 0, 0);
+    if ((himc = ImmCreateContext()))
+    {
+        ImmAssociateContext(hwnd, himc);
+        SendMessageW(hwnd, EM_SETREADONLY, TRUE, 0);
+        todo_wine ok(!ImmGetContext(hwnd), "Read-only edit has an input context.\n");
+        SendMessageW(hwnd, EM_SETPASSWORDCHAR, '*', 0);
+        SendMessageW(hwnd, EM_SETREADONLY, FALSE, 0);
+        todo_wine ok(!ImmGetContext(hwnd), "Password edit regained its context too early.\n");
+        SendMessageW(hwnd, EM_SETPASSWORDCHAR, 0, 0);
+        ok(ImmAssociateContext(hwnd, NULL) == himc, "Custom context not restored.\n");
+        ImmDestroyContext(himc);
+    }
+    DestroyWindow(hwnd);
+}
+
 static void test_ime(void)
 {
     static const HKL korean_hkl = (HKL)0x04120412;
@@ -3985,6 +4024,7 @@ START_TEST(edit)
     test_wordbreak_proc();
     test_change_focus();
     test_cue_banner();
+    test_input_restrictions();
     test_ime();
     test_format_rect();
     test_PASSWORDCHAR();
