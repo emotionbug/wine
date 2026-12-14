@@ -6777,6 +6777,7 @@ static void test_ime_cancel(void)
     SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
     GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
     ok(!lstrcmpW(text, L"1x2AB"), "Got %s\n", wine_dbgstr_w(text));
+    ok(!SendMessageW(hwnd, EM_CANUNDO, 0, 0), "Read-only preedit added an undo record.\n");
 
 done:
     ImmAssociateContext(hwnd, previous);

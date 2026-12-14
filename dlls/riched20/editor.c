@@ -1634,14 +1634,56 @@ static BOOL editor_remove_ime_text( ME_TextEditor *editor )
     return TRUE;
 }
 
-/* If the displayed text becomes permanent, older undo records still refer
- * to the document before its insertion. */
-static void commit_ime_text( ME_TextEditor *editor )
+/* RichEdit doesn't record ordinary typing during composition, or a
+ * preedit kept when the control becomes read-only. An earlier transaction
+ * can still depend on text after the insertion point. Follow that point
+ * back through the stack before deciding to skip the undo record. */
+static BOOL undo_before( const struct list *stack, int pos )
+{
+    const struct undo_item *item;
+
+    LIST_FOR_EACH_ENTRY( item, stack, const struct undo_item, entry )
+    {
+        switch (item->type)
+        {
+        case undo_end_transaction:
+        case undo_potential_end_transaction:
+            break;
+        case undo_selection:
+            if (item->u.selection.cpMax > pos) return FALSE;
+            break;
+        case undo_insert_run:
+            if (item->u.insert_run.pos > pos) return FALSE;
+            pos += item->u.insert_run.len;
+            break;
+        case undo_delete_run:
+            if (item->u.delete_run.pos + item->u.delete_run.len > pos) return FALSE;
+            pos -= item->u.delete_run.len;
+            break;
+        default:
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static BOOL can_ignore_ime_edit( ME_TextEditor *editor, int pos )
+{
+    if (editor->ime_len && pos > editor->ime_start)
+        pos -= min( pos - editor->ime_start, editor->ime_len );
+    return undo_before( &editor->undo_stack, pos ) && undo_before( &editor->redo_stack, pos );
+}
+
+static void commit_ime_text( ME_TextEditor *editor, BOOL replacing )
 {
     int len = editor->ime_len;
 
     if (!len) return;
     editor->ime_len = 0;
+    /* The replacement itself discards redo. Don't turn a preedit into an
+     * extra undo step to preserve a redo record about to be discarded. */
+    if (undo_before( &editor->undo_stack, editor->ime_start ) &&
+        (replacing || undo_before( &editor->redo_stack, editor->ime_start ))) return;
     if (editor->emulate_50) ME_ContinueCoalescingTransaction( editor );
     add_undo_delete_run( editor, editor->ime_start, len );
     ME_CommitUndo( editor );
@@ -2925,6 +2967,7 @@ static LRESULT handle_wm_char( ME_TextEditor *editor, UINT ch )
     if (input_limit( editor, from, to ) >= len)
     {
       ME_Style *style = style_get_insert_style( editor, editor->pCursors );
+      ME_UndoMode mode = editor->nUndoMode;
       WCHAR str[2];
 
       if (len == 2)
@@ -2935,6 +2978,8 @@ static LRESULT handle_wm_char( ME_TextEditor *editor, UINT ch )
       }
       else str[0] = ch;
       /* prepare_ime_edit() only keeps the preedit for typing after it. */
+      if (editor->ime_state != IME_INACTIVE && can_ignore_ime_edit( editor, from ))
+          editor->nUndoMode = umIgnore;
       editor->keep_ime_range = !!editor->ime_len;
       ME_ContinueCoalescingTransaction(editor);
       add_undo_selection( editor, from, to );
@@ -2943,6 +2988,7 @@ static LRESULT handle_wm_char( ME_TextEditor *editor, UINT ch )
       ME_ReleaseStyle(style);
       ME_UpdateSelectionLinkAttribute(editor);
       ME_CommitCoalescingUndo(editor);
+      editor->nUndoMode = mode;
       editor->keep_ime_range = FALSE;
       ITextHost_TxSetCursor(editor->texthost, NULL, FALSE);
     }
@@ -2962,10 +3008,10 @@ static BOOL replace_ime_text( ME_TextEditor *editor, WCHAR *str, int len, BOOL r
     int limit, start;
 
     ME_GetSelectionOfs( editor, &from, &to );
+    /* Only the temporary string is anchored. A result replaces the current
+     * selection, adjusted for removal of the preedit. */
     start = removed ? editor->ime_start : from;
-    /* START already consumed the selection. A later selection doesn't
-     * belong to the IME, even if the result arrives with a new preedit. */
-    limit = result && !composing ? input_limit( editor, from, to ) : input_limit( editor, start, start );
+    limit = result ? input_limit( editor, from, to ) : input_limit( editor, start, start );
     if (len > limit)
     {
         len = limit;
@@ -2982,12 +3028,11 @@ static BOOL replace_ime_text( ME_TextEditor *editor, WCHAR *str, int len, BOOL r
     }
     else
     {
-        if (composing) set_selection_cursors( editor, start, start );
         /* RichEdit 5.0 groups results within a composition. Earlier versions
          * join a direct result to the preceding typed text instead. */
         if (editor->emulate_50 ? composing : !composing)
             ME_ContinueCoalescingTransaction( editor );
-        if (!composing) add_undo_selection( editor, from, to );
+        add_undo_selection( editor, from, to );
         if (editor->input_style & ES_LOWERCASE) CharLowerBuffW( str, len );
     }
 
@@ -3478,11 +3523,24 @@ void link_notify(ME_TextEditor *editor, UINT msg, WPARAM wParam, LPARAM lParam)
   }
 }
 
+/* Keeping old offsets for an in-place replacement must not turn a
+ * character boundary into the middle of a surrogate pair or a new row. */
+static BOOL same_text_offsets( ME_TextEditor *editor, int count, const WCHAR *str, int len )
+{
+    int i;
+
+    if (len != count || editor->pCursors[0].para != editor->pCursors[1].para) return FALSE;
+    for (i = 0; i < len; i++)
+        if (str[i] == '\r' || str[i] == '\n' || IS_HIGH_SURROGATE(str[i]) || IS_LOW_SURROGATE(str[i]))
+            return FALSE;
+    return TRUE;
+}
+
 void ME_ReplaceSel(ME_TextEditor *editor, BOOL can_undo, const WCHAR *str, int len)
 {
   ME_UndoMode mode = editor->nUndoMode;
   LONG from, to;
-  int nStartCursor, ime_len;
+  int nStartCursor;
   ME_Style *style;
 
   if (editor->emulate_50 && editor->ime_state != IME_INACTIVE)
@@ -3490,12 +3548,17 @@ void ME_ReplaceSel(ME_TextEditor *editor, BOOL can_undo, const WCHAR *str, int l
       /* An explicit replacement finishes the composition in place. */
       editor->ime_generation++;
       editor->ime_state = IME_INACTIVE;
-      commit_ime_text( editor );
+      commit_ime_text( editor, !can_undo || len || ME_IsSelection( editor ) );
       ME_CommitUndo( editor );
   }
   else prepare_ime_edit( editor );
-  if ((ime_len = editor->ime_len)) editor->nUndoMode = umIgnore;
   nStartCursor = ME_GetSelectionOfs(editor, &from, &to);
+  if (editor->ime_len)
+  {
+      editor->keep_ime_range = TRUE;
+      if (!can_undo || same_text_offsets( editor, to - from, str, len ) || can_ignore_ime_edit( editor, from ))
+          editor->nUndoMode = umIgnore;
+  }
   if (can_undo) add_undo_selection( editor, from, to );
   style = ME_GetSelectionInsertStyle(editor);
   ME_InternalDeleteText(editor, &editor->pCursors[nStartCursor], to-from, FALSE);
@@ -3511,9 +3574,8 @@ void ME_ReplaceSel(ME_TextEditor *editor, BOOL can_undo, const WCHAR *str, int l
   ME_UpdateSelectionLinkAttribute(editor);
   ME_CommitUndo(editor);
   editor->nUndoMode = mode;
-  editor->ime_len = ime_len;
-  /* A permanent, non-undoable change invalidates old undo and redo offsets. */
-  if (!can_undo || (ime_len && (len || from != to)))
+  editor->keep_ime_range = FALSE;
+  if (!can_undo)
     ME_EmptyUndoStack(editor);
   ME_UpdateRepaint(editor, FALSE);
 }
@@ -4510,7 +4572,7 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
         editor->ime_state = IME_COMPOSING;
         return 0;
     }
-    if (editor->props & TXTBIT_READONLY) commit_ime_text( editor );
+    if (editor->props & TXTBIT_READONLY) commit_ime_text( editor, FALSE );
     if (editor->emulate_50 && editor->ime_state != IME_INACTIVE) ME_CommitUndo( editor );
     editor->ime_state = IME_INACTIVE;
     cancel_ime_composition( editor );
