@@ -27,9 +27,6 @@
 #include "shellapi.h"
 #include "shlobj.h"
 #include "wow64win_private.h"
-#include "wine/debug.h"
-
-WINE_DEFAULT_DEBUG_CHANNEL(wow);
 
 typedef struct
 {
