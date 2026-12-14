@@ -6547,7 +6547,7 @@ static void test_WM_CHAR(void)
     SendMessageW(hwnd, WM_CHAR, 'C', 1);
     SendMessageW(hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"D");
     GetWindowTextA(hwnd, buffer, sizeof(buffer));
-    todo_wine ok(!strcmp(buffer, "AcD"), "Got text %s\n", wine_dbgstr_a(buffer));
+    ok(!strcmp(buffer, "AcD"), "Got text %s\n", wine_dbgstr_a(buffer));
     DestroyWindow(hwnd);
 }
 
@@ -6581,7 +6581,7 @@ static void test_dbcs_input(void)
         SendMessageA(hwnd, WM_IME_CHAR, MAKEWORD(bytes[1], bytes[0]), 1);
         SendMessageA(hwnd, WM_CHAR, 'x', 1);
         SendMessageA(hwnd, EM_GETTEXTEX, (WPARAM)&gt, (LPARAM)text);
-        todo_wine ok(!lstrcmpW(text, i ? L"x" : L"\x4e00\x4e00x"), "ES_NOIME %d: got %s\n", i, wine_dbgstr_w(text));
+        ok(!lstrcmpW(text, i ? L"x" : L"\x4e00\x4e00x"), "ES_NOIME %d: got %s\n", i, wine_dbgstr_w(text));
         DestroyWindow(hwnd);
     }
 }
@@ -6609,9 +6609,9 @@ static void test_ime_selection(void)
         /* Ending a composition must not delete an unrelated selection. */
         SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
         GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
-        todo_wine ok(!lstrcmpW(text, L"1234"), "Got text %s\n", wine_dbgstr_w(text));
+        ok(!lstrcmpW(text, L"1234"), "Got text %s\n", wine_dbgstr_w(text));
         sel = SendMessageW(hwnd, EM_GETSEL, 0, 0);
-        todo_wine ok(sel == MAKELONG(1, 3), "Got selection %u:%u\n", LOWORD(sel), HIWORD(sel));
+        ok(sel == MAKELONG(1, 3), "Got selection %u:%u\n", LOWORD(sel), HIWORD(sel));
         DestroyWindow(hwnd);
         winetest_pop_context();
     }

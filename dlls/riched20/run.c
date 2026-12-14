@@ -148,6 +148,9 @@ void editor_propagate_char_ofs( ME_TextEditor *editor, ME_Paragraph *para, ME_Ru
 {
     assert( !para ^ !run );
 
+    /* A text change invalidates the saved composition range. */
+    editor->ime_len = 0;
+
     if (run)
     {
         para = para_next( run->para );

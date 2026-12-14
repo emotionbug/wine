@@ -176,12 +176,13 @@
   + ES_DISABLENOSCROLL (scrollbar is always visible)
   - ES_EX_NOCALLOLEINIT
   + ES_LEFT
+  + ES_LOWERCASE
   + ES_MULTILINE
-  - ES_NOIME
+  + ES_NOIME
   - ES_READONLY (I'm not sure if beeping is the proper behaviour)
   + ES_RIGHT
   - ES_SAVESEL
-  - ES_SELFIME
+  + ES_SELFIME
   - ES_SUNKEN
   - ES_VERTICAL
   - ES_WANTRETURN (don't know how to do WM_GETDLGCODE part)
@@ -2806,6 +2807,7 @@ static LRESULT handle_wm_char( ME_TextEditor *editor, WCHAR wstr, LPARAM flags )
     {
       ME_Style *style = style_get_insert_style( editor, editor->pCursors );
       ME_ContinueCoalescingTransaction(editor);
+      if (editor->input_style & ES_LOWERCASE) CharLowerBuffW( &wstr, 1 );
       ME_InsertTextFromCursor(editor, 0, &wstr, 1, style);
       ME_ReleaseStyle(style);
       ME_CommitCoalescingUndo(editor);
@@ -2816,6 +2818,73 @@ static LRESULT handle_wm_char( ME_TextEditor *editor, WCHAR wstr, LPARAM flags )
     ME_UpdateRepaint(editor, FALSE);
   }
   return 0;
+}
+
+static void replace_ime_text( ME_TextEditor *editor, WCHAR *str, int len, BOOL result )
+{
+    ME_Style *style;
+    int length, start, limit;
+    BOOL selected;
+
+    if (editor->ime_len)
+    {
+        ME_ContinueCoalescingTransaction( editor );
+        set_selection_cursors( editor, editor->ime_start, editor->ime_start + editor->ime_len );
+    }
+    selected = ME_IsSelection( editor );
+    if (!len && !selected) return;
+
+    style = len ? ME_GetSelectionInsertStyle( editor ) : NULL;
+    if (selected) ME_DeleteSelection( editor );
+
+    /* ME_InsertTextFromCursor grows the limit for programmatic changes. */
+    length = ME_GetTextLength( editor );
+    limit = length < editor->nTextLimit ? editor->nTextLimit - length : 0;
+    if (len > limit)
+    {
+        len = limit;
+        if (len && IS_SURROGATE_PAIR( str[len - 1], str[len] )) len--;
+    }
+    if (len)
+    {
+        if (result && (editor->input_style & ES_LOWERCASE)) CharLowerBuffW( str, len );
+        start = ME_GetCursorOfs( &editor->pCursors[0] );
+        ME_SaveTempStyle( editor, style );
+        ME_InsertTextFromCursor( editor, 0, str, len, style );
+        if (!result)
+        {
+            /* The composition is not the selection. The caret stays at its start. */
+            editor->ime_start = start;
+            editor->ime_len = ME_GetCursorOfs( &editor->pCursors[0] ) - start;
+            set_selection_cursors( editor, start, start );
+        }
+    }
+    if (style) ME_ReleaseStyle( style );
+    if (!len && !selected) return;
+
+    if (editor->ime_len) ME_CommitCoalescingUndo( editor );
+    else ME_CommitUndo( editor );
+    ME_UpdateRepaint( editor, FALSE );
+}
+
+static void handle_ime_composition( ME_TextEditor *editor, LPARAM flags )
+{
+    DWORD index = (flags & GCS_RESULTSTR) ? GCS_RESULTSTR : GCS_COMPSTR;
+    WCHAR buffer[64], *str = buffer;
+    LONG size = 0;
+    HIMC context;
+
+    if (!(flags & (GCS_RESULTSTR | GCS_COMPSTR))) return;
+    if ((context = ITextHost_TxImmGetContext( editor->texthost )))
+    {
+        size = ImmGetCompositionStringW( context, index, NULL, 0 );
+        if (size > (LONG)sizeof(buffer)) str = malloc( size );
+        if (size > 0 && (!str || ImmGetCompositionStringW( context, index, str, size ) != size))
+            size = -1;
+        ITextHost_TxImmReleaseContext( editor->texthost, context );
+    }
+    if (size >= 0) replace_ime_text( editor, str, size / sizeof(WCHAR), index == GCS_RESULTSTR );
+    if (str != buffer) free( str );
 }
 
 /* Process the message and calculate the new click count.
@@ -2986,6 +3055,7 @@ ME_TextEditor *ME_MakeEditor(ITextHost *texthost, BOOL bEmulateVersion10)
   ME_TextEditor *ed = malloc( sizeof(*ed) );
   int i;
   LONG selbarwidth;
+  DWORD style, ex_style;
   HRESULT hr;
   HDC hdc;
 
@@ -3004,6 +3074,9 @@ ME_TextEditor *ME_MakeEditor(ITextHost *texthost, BOOL bEmulateVersion10)
   ed->bEmulateVersion10 = bEmulateVersion10;
   ed->in_place_active = FALSE;
   ed->total_rows = 0;
+  ed->input_style = 0;
+  if (ed->have_texthost2 && ITextHost2_TxGetWindowStyles( ed->texthost, &style, &ex_style ) == S_OK)
+      ed->input_style = style & (ES_LOWERCASE | ES_NOIME | ES_SELFIME);
   ITextHost_TxGetPropertyBits( ed->texthost, TXTBIT_RICHTEXT | TXTBIT_MULTILINE | TXTBIT_READONLY |
                                TXTBIT_USEPASSWORD | TXTBIT_HIDESELECTION | TXTBIT_SAVESELECTION |
                                TXTBIT_AUTOWORDSEL | TXTBIT_VERTICAL | TXTBIT_WORDWRAP | TXTBIT_ALLOWBEEP |
@@ -3035,6 +3108,7 @@ ME_TextEditor *ME_MakeEditor(ITextHost *texthost, BOOL bEmulateVersion10)
   ed->nEventMask = 0;
   ed->nModifyStep = 0;
   ed->nTextLimit = TEXT_LIMIT_DEFAULT;
+  ed->ime_len = 0;
   list_init( &ed->undo_stack );
   list_init( &ed->redo_stack );
   ed->nUndoStackSize = 0;
@@ -4185,55 +4259,31 @@ LRESULT editor_handle_message( ME_TextEditor *editor, UINT msg, WPARAM wParam,
   case WM_IME_SELECT:
   case WM_IME_COMPOSITIONFULL:
     return 0;
+  case WM_IME_CHAR:
   case WM_IME_STARTCOMPOSITION:
-  {
-    ME_DeleteSelection(editor);
-    editor->imeStartIndex = ME_GetCursorOfs(&editor->pCursors[0]);
-    ME_CommitUndo(editor);
-    ME_UpdateRepaint(editor, FALSE);
-    return 0;
-  }
   case WM_IME_COMPOSITION:
-  {
-    HIMC hIMC;
-
-    ME_Style *style = style_get_insert_style( editor, editor->pCursors );
-    hIMC = ITextHost_TxImmGetContext(editor->texthost);
-    ME_DeleteSelection(editor);
-    ME_SaveTempStyle(editor, style);
-    if (lParam & (GCS_RESULTSTR|GCS_COMPSTR))
-    {
-        LPWSTR lpCompStr = NULL;
-        DWORD dwBufLen;
-        DWORD dwIndex = lParam & GCS_RESULTSTR;
-        if (!dwIndex)
-          dwIndex = GCS_COMPSTR;
-
-        dwBufLen = ImmGetCompositionStringW(hIMC, dwIndex, NULL, 0);
-        lpCompStr = malloc(dwBufLen + sizeof(WCHAR));
-        ImmGetCompositionStringW(hIMC, dwIndex, lpCompStr, dwBufLen);
-        lpCompStr[dwBufLen/sizeof(WCHAR)] = 0;
-        ME_InsertTextFromCursor(editor,0,lpCompStr,dwBufLen/sizeof(WCHAR),style);
-        free(lpCompStr);
-
-        if (dwIndex == GCS_COMPSTR)
-          set_selection_cursors(editor,editor->imeStartIndex,
-                          editor->imeStartIndex + dwBufLen/sizeof(WCHAR));
-        else
-          editor->imeStartIndex = ME_GetCursorOfs(&editor->pCursors[0]);
-    }
-    ITextHost_TxImmReleaseContext(editor->texthost, hIMC);
-    ME_ReleaseStyle(style);
-    ME_CommitUndo(editor);
-    ME_UpdateRepaint(editor, FALSE);
-    return 0;
-  }
   case WM_IME_ENDCOMPOSITION:
-  {
-    ME_DeleteSelection(editor);
-    editor->imeStartIndex=-1;
+    if ((editor->props & TXTBIT_READONLY) || (editor->input_style & ES_NOIME)) return 0;
+    if (msg == WM_IME_CHAR) return handle_wm_char( editor, wParam, lParam );
+    if ((editor->input_style & ES_SELFIME) && !(msg == WM_IME_COMPOSITION && (lParam & GCS_RESULTSTR)))
+        return 0;
+
+    if (msg == WM_IME_STARTCOMPOSITION)
+        replace_ime_text( editor, NULL, 0, FALSE );
+    else if (msg == WM_IME_COMPOSITION && lParam)
+        handle_ime_composition( editor, lParam );
+    else if (editor->ime_len)
+    {
+        ME_Cursor start;
+
+        /* The selection may have moved since the last composition update. */
+        cursor_from_char_ofs( editor, editor->ime_start, &start );
+        ME_ContinueCoalescingTransaction( editor );
+        ME_InternalDeleteText( editor, &start, editor->ime_len, FALSE );
+        ME_CommitUndo( editor );
+        ME_UpdateRepaint( editor, FALSE );
+    }
     return 0;
-  }
   case EM_GETOLEINTERFACE:
     IRichEditOle_AddRef( editor->richole );
     *(IRichEditOle **)lParam = editor->richole;

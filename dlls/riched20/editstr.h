@@ -392,6 +392,7 @@ typedef struct tagME_TextEditor
   ME_TextBuffer *pBuffer;
   ME_Cursor *pCursors;
   DWORD props;
+  DWORD input_style;
   DWORD scrollbars;
   int nCursors;
   SIZE sizeWindow;
@@ -429,8 +430,7 @@ typedef struct tagME_TextEditor
   WCHAR password_char;
   BOOL bHaveFocus;
   DWORD freeze_count;
-  /*for IME */
-  int imeStartIndex;
+  int ime_start, ime_len;
   DWORD selofs; /* The size of the selection bar on the left side of control */
   ME_SelectionType nSelectionType;
 

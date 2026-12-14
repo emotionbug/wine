@@ -50,6 +50,7 @@ struct host
     RECT client_rect, set_rect;
     COLORREF back_colour;
     WCHAR password_char;
+    BYTE lead_byte;
     unsigned int notify_level;
 };
 
@@ -121,6 +122,7 @@ struct host *host_create( HWND hwnd, CREATESTRUCTW *cs, BOOL emulate_10 )
     texthost->use_back_colour = 0;
     texthost->password_char = (texthost->props & TXTBIT_USEPASSWORD) ? '*' : 0;
     texthost->defer_release = 0;
+    texthost->lead_byte = 0;
     texthost->notify_level = 0;
 
     return texthost;
@@ -598,7 +600,11 @@ HRESULT __thiscall ITextHostImpl_TxGetEditStyle( ITextHost2 *iface, DWORD item, 
 DEFINE_THISCALL_WRAPPER(ITextHostImpl_TxGetWindowStyles,12)
 HRESULT __thiscall ITextHostImpl_TxGetWindowStyles( ITextHost2 *iface, DWORD *style, DWORD *ex_style )
 {
-    return E_NOTIMPL;
+    struct host *host = impl_from_ITextHost( iface );
+
+    if (style) *style = GetWindowLongW( host->window, GWL_STYLE );
+    if (ex_style) *ex_style = GetWindowLongW( host->window, GWL_EXSTYLE );
+    return S_OK;
 }
 
 DEFINE_THISCALL_WRAPPER(ITextHostImpl_TxShowDropCaret,16)
@@ -1125,14 +1131,53 @@ static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
     switch (msg)
     {
     case WM_CHAR:
+    case WM_IME_CHAR:
     {
         WCHAR wc = wparam;
 
-        if (!unicode) MultiByteToWideChar( CP_ACP, 0, (char *)&wparam, 1, &wc, 1 );
-        if (wparam == '\r' && host->dialog_mode && host->emulate_10 && handle_dialog_enter( host )) break;
+        if (!unicode && (host->lead_byte || wparam >= 0x80))
+        {
+            char bytes[2];
+            DWORD cp;
+
+            if (!GetLocaleInfoW( LOWORD(GetKeyboardLayout( 0 )), LOCALE_IDEFAULTANSICODEPAGE |
+                                 LOCALE_RETURN_NUMBER, (WCHAR *)&cp, sizeof(cp) / sizeof(WCHAR) ))
+                cp = CP_ACP;
+
+            /* A DBCS character arrives either packed in WM_IME_CHAR or as
+             * two WM_CHAR messages. Both are subject to ES_NOIME. */
+            if (msg == WM_CHAR && host->lead_byte)
+            {
+                wparam = MAKEWORD( wparam, host->lead_byte );
+                msg = WM_IME_CHAR;
+            }
+            host->lead_byte = 0;
+            if (msg == WM_IME_CHAR && HIBYTE(wparam))
+            {
+                bytes[0] = HIBYTE(wparam);
+                bytes[1] = LOBYTE(wparam);
+                if (!MultiByteToWideChar( cp, 0, bytes, 2, &wc, 1 )) return 0;
+            }
+            else if (wparam <= 0xff)
+            {
+                if (msg == WM_CHAR && IsDBCSLeadByteEx( cp, wparam ))
+                {
+                    host->lead_byte = wparam;
+                    return 0;
+                }
+                bytes[0] = wparam;
+                if (!MultiByteToWideChar( cp, 0, bytes, 1, &wc, 1 )) return 0;
+            }
+        }
+        if (wc == '\r' && host->dialog_mode && host->emulate_10 && handle_dialog_enter( host )) break;
         hr = ITextServices_TxSendMessage( host->text_srv, msg, wc, lparam, &res );
         break;
     }
+    case WM_INPUTLANGCHANGE:
+    case WM_KILLFOCUS:
+        host->lead_byte = 0;
+        hr = ITextServices_TxSendMessage( host->text_srv, msg, wparam, lparam, &res );
+        break;
 
     case WM_CREATE:
     {
@@ -1144,6 +1189,7 @@ static LRESULT RichEditWndProc_common( HWND hwnd, UINT msg, WPARAM wparam,
         int len;
         LRESULT evmask;
 
+        if (createW && (createW->style & ES_NOIME)) ImmAssociateContext( hwnd, NULL );
         ITextServices_OnTxInPlaceActivate( host->text_srv, NULL );
 
         if (lparam)
