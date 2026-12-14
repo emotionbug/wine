@@ -219,6 +219,7 @@ static NSString* WineLocalizedString(unsigned int stringID)
             CFRelease(requestSource);
         }
         CGDisplayRemoveReconfigurationCallback(DisplayReconfigCallback, NULL);
+        macdrv_invalidate_display_links(kCGNullDirectDisplay);
         [super dealloc];
     }
 
@@ -2165,6 +2166,8 @@ static NSString* WineLocalizedString(unsigned int stringID)
 
     static void DisplayReconfigCallback(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *userInfo)
     {
+        macdrv_invalidate_display_links(display);
+
         /* A callback with flag == kCGDisplayBeginConfigurationFlag is
            documented to be sent at the beginning of a change set. We should
            ignore it; the actual changes will come in separate callbacks. */
