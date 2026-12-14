@@ -87,6 +87,7 @@ struct imc
 
     struct ime *ime;
     UINT vkey;
+    BOOL opened_for_preedit;
 
     HWND ui_hwnd; /* IME UI window, on the default input context */
 };
@@ -643,6 +644,7 @@ static void imc_release_ime( struct imc *imc, struct ime *ime )
     imc->ui_hwnd = NULL;
     ime->pImeSelect( imc->handle, FALSE );
 
+    if (imc->opened_for_preedit) imc->IMC.fOpen = imc->opened_for_preedit = FALSE;
     if ((ctx = ime_find_input_context( ime, imc->handle ))) *ctx = imc->IMC;
     ime_release( ime );
 }
@@ -2706,28 +2708,41 @@ BOOL WINAPI ImmSetConversionStatus( HIMC himc, DWORD conversion, DWORD sentence 
     return TRUE;
 }
 
+BOOL imm_set_open_status( HIMC himc, BOOL status, BOOL preedit )
+{
+    INPUTCONTEXT *ctx;
+    struct imc *imc;
+
+    if (NtUserQueryInputContext( himc, NtUserInputContextThreadId ) != GetCurrentThreadId()) return FALSE;
+    if (!(ctx = ImmLockIMC( himc ))) return FALSE;
+    imc = CONTAINING_RECORD( ctx, struct imc, IMC );
+
+    /* Some input methods report preedit callbacks but no open status. Only
+     * borrow the context for the duration of a preedit if it was closed. */
+    if (preedit && (status ? ctx->fOpen : !imc->opened_for_preedit)) goto done;
+    imc->opened_for_preedit = preedit && status;
+
+    if (status != ctx->fOpen)
+    {
+        ctx->fOpen = status;
+        /* Echoing a queued preedit end to the driver can reset a new preedit. */
+        if (!preedit) ImmNotifyIME( himc, NI_CONTEXTUPDATED, 0, IMC_SETOPENSTATUS );
+        SendMessageW( ctx->hWnd, WM_IME_NOTIFY, IMN_SETOPENSTATUS, 0 );
+    }
+
+done:
+    ImmUnlockIMC( himc );
+    return TRUE;
+}
+
 /***********************************************************************
  *		ImmSetOpenStatus (IMM32.@)
  */
 BOOL WINAPI ImmSetOpenStatus( HIMC himc, BOOL status )
 {
-    INPUTCONTEXT *ctx;
-
     TRACE( "himc %p, status %u\n", himc, status );
 
-    if (NtUserQueryInputContext( himc, NtUserInputContextThreadId ) != GetCurrentThreadId()) return FALSE;
-    if (!(ctx = ImmLockIMC( himc ))) return FALSE;
-
-    if (status != ctx->fOpen)
-    {
-        ctx->fOpen = status;
-        ImmNotifyIME( himc, NI_CONTEXTUPDATED, 0, IMC_SETOPENSTATUS );
-        SendMessageW( ctx->hWnd, WM_IME_NOTIFY, IMN_SETOPENSTATUS, 0 );
-    }
-
-    ImmUnlockIMC( himc );
-
-    return TRUE;
+    return imm_set_open_status( himc, status, FALSE );
 }
 
 /***********************************************************************

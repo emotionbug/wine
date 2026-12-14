@@ -76,6 +76,7 @@ static const char *debugstr_imn( WPARAM wparam )
     case IMN_GUIDELINE: return "IMN_GUIDELINE";
     case IMN_SETSTATUSWINDOWPOS: return "IMN_SETSTATUSWINDOWPOS";
     case IMN_WINE_SET_OPEN_STATUS: return "IMN_WINE_SET_OPEN_STATUS";
+    case IMN_WINE_SET_PREEDIT_STATE: return "IMN_WINE_SET_PREEDIT_STATE";
     case IMN_WINE_SET_COMP_STRING: return "IMN_WINE_SET_COMP_STRING";
     default: return wine_dbg_sprintf( "%#Ix", wparam );
     }
@@ -425,6 +426,8 @@ static LRESULT ime_ui_notify( HIMC himc, HWND hwnd, WPARAM wparam, LPARAM lparam
     {
     case IMN_WINE_SET_OPEN_STATUS:
         return ImmSetOpenStatus( himc, lparam );
+    case IMN_WINE_SET_PREEDIT_STATE:
+        return imm_set_open_status( himc, lparam, TRUE );
     case IMN_WINE_SET_COMP_STRING:
         return ime_set_comp_string( himc, lparam );
     default:
@@ -547,6 +550,7 @@ BOOL WINAPI ImeSetActiveContext( HIMC himc, BOOL flag )
         }
         ime_send_message( himc, msg, 0, 0 );
     }
+    if (!flag) imm_set_open_status( himc, FALSE, TRUE );
     return TRUE;
 }
 

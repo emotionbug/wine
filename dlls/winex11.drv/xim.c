@@ -191,7 +191,7 @@ static int xic_preedit_start( XIC xic, XPointer user, XPointer arg )
     else ERR( "Failed to allocate preedit buffer\n" );
 
     activate_ime_hkl( hwnd );
-    NtUserPostMessage( hwnd, WM_WINE_IME_NOTIFY, IMN_WINE_SET_OPEN_STATUS, TRUE );
+    NtUserPostMessage( hwnd, WM_WINE_IME_NOTIFY, IMN_WINE_SET_PREEDIT_STATE, TRUE );
     post_ime_update( hwnd, 0, ime_comp_buf, NULL );
 
     return -1;
@@ -207,7 +207,7 @@ static int xic_preedit_done( XIC xic, XPointer user, XPointer arg )
     ime_comp_buf = NULL;
 
     post_ime_update( hwnd, 0, NULL, NULL );
-    NtUserPostMessage( hwnd, WM_WINE_IME_NOTIFY, IMN_WINE_SET_OPEN_STATUS, FALSE );
+    NtUserPostMessage( hwnd, WM_WINE_IME_NOTIFY, IMN_WINE_SET_PREEDIT_STATE, FALSE );
 
     return 0;
 }
