@@ -4030,9 +4030,10 @@ static void test_ImmGetProperty(void)
     ok_ret( 0, ImmGetProperty( 0, 0 ) );
     ok_ret( 0, ImmGetProperty( hkl, 0 ) );
 
-    if (hkl == (HKL)0x04110411) expect = &expect_ime_info_ja_JP;
-    else if (hkl == (HKL)0x04120412) expect = &expect_ime_info_ko_KR;
-    else if (hkl == (HKL)0x08040804) expect = &expect_ime_info_zh_CN;
+    /* The input language can differ from the keyboard layout. */
+    if (HIWORD(hkl) == 0x0411) expect = &expect_ime_info_ja_JP;
+    else if (HIWORD(hkl) == 0x0412) expect = &expect_ime_info_ko_KR;
+    else if (HIWORD(hkl) == 0x0804) expect = &expect_ime_info_zh_CN;
     else expect = &expect_ime_info;
 
     /* IME_PROP_COMPLETE_ON_UNSELECT seems to be sometimes set on CJK locales IMEs, sometimes not */
