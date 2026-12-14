@@ -1044,6 +1044,7 @@ static void test_edit_control_3(void)
     HWND hWnd, hParent;
     int len, dpi;
     HDC hDC;
+    char text[16];
 
     hDC = GetDC(NULL);
     dpi = GetDeviceCaps(hDC, LOGPIXELSY);
@@ -1213,6 +1214,13 @@ static void test_edit_control_3(void)
     len = SendMessageA(hWnd, WM_GETTEXTLENGTH, 0, 0);
     ok(0 == len, "text should have been truncated, expected 0, got %d\n", len);
     test_notify(1, 1, 1);
+
+    /* Rejecting a replacement must also restore the text after the selection. */
+    SetWindowTextA(hWnd, "123456");
+    SendMessageA(hWnd, EM_SETSEL, 1, 3);
+    SendMessageA(hWnd, EM_REPLACESEL, TRUE, (LPARAM)str2);
+    GetWindowTextA(hWnd, text, sizeof(text));
+    ok(!strcmp(text, "123456"), "Got %s after rejected replacement.\n", wine_dbgstr_a(text));
 
     SendMessageA(hWnd, WM_SETTEXT, 0, (LPARAM)"");
     zero_notify();
@@ -3734,6 +3742,28 @@ static void test_input_restrictions(void)
     SendMessageW(hwnd, WM_CHAR, 0x0666, 1);
     GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
     ok(!wcscmp(text, L"1\xff15\x0666" L"4"), "Got %s.\n", wine_dbgstr_w(text));
+
+    SetWindowTextW(hwnd, L"12345");
+    SendMessageW(hwnd, EM_SETLIMITTEXT, 2, 0);
+    SendMessageW(hwnd, EM_SETSEL, 1, 3);
+    SendMessageW(hwnd, WM_CHAR, '7', 1);
+    ok(SendMessageW(hwnd, EM_UNDO, 0, 0), "Undo failed.\n");
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!wcscmp(text, L"145"), "Got %s after undo.\n", wine_dbgstr_w(text));
+    ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection not restored.\n");
+    ok(!SendMessageW(hwnd, EM_CANUNDO, 0, 0), "Unexpected undo record.\n");
+    SendMessageW(hwnd, EM_UNDO, 0, 0);
+    ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Empty undo moved the caret.\n");
+    DestroyWindow(hwnd);
+
+    /* WM_SETTEXT can leave more text than fits in the control. */
+    hwnd = create_editcontrolW(WS_POPUP | ES_NUMBER, 0);
+    SetWindowPos(hwnd, NULL, 0, 0, 16, 32, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowTextW(hwnd, L"1234567890");
+    SendMessageW(hwnd, EM_SETSEL, 10, 10);
+    SendMessageW(hwnd, WM_CHAR, 0xff15, 1);
+    GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
+    ok(!wcscmp(text, L"1234567890"), "Got %s after rejected digit.\n", wine_dbgstr_w(text));
     DestroyWindow(hwnd);
 
     hwnd = create_editcontrolW(ES_PASSWORD, 0);
@@ -3749,6 +3779,14 @@ static void test_input_restrictions(void)
         ok(!ImmGetContext(hwnd), "Password edit regained its context too early.\n");
         SendMessageW(hwnd, EM_SETPASSWORDCHAR, 0, 0);
         ok(ImmAssociateContext(hwnd, NULL) == himc, "Custom context not restored.\n");
+
+        ImmAssociateContext(hwnd, himc);
+        SendMessageW(hwnd, EM_SETREADONLY, TRUE, 0);
+        ImmAssociateContext(hwnd, himc);
+        SendMessageW(hwnd, EM_SETREADONLY, FALSE, 0);
+        ok(ImmAssociateContext(hwnd, NULL) == himc, "Missing application context.\n");
+        SendMessageW(hwnd, EM_SETREADONLY, FALSE, 0);
+        ok(!ImmGetContext(hwnd), "Detached context was restored twice.\n");
         ImmDestroyContext(himc);
     }
     DestroyWindow(hwnd);
