@@ -634,6 +634,9 @@ static const struct user_driver_funcs x11drv_funcs =
     .pSystrayDockRemove = X11DRV_SystrayDockRemove,
     .pChangeDisplaySettings = X11DRV_ChangeDisplaySettings,
     .pUpdateDisplayDevices = X11DRV_UpdateDisplayDevices,
+#if defined(SONAME_LIBXCB_PRESENT) && defined(HAVE_XRRGETPROVIDERRESOURCES)
+    .pWaitForVerticalBlank = X11DRV_WaitForVerticalBlank,
+#endif
     .pCreateDesktop = X11DRV_CreateDesktop,
     .pCreateWindow = X11DRV_CreateWindow,
     .pDesktopWindowProc = X11DRV_DesktopWindowProc,

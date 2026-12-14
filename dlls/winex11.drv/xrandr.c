@@ -403,6 +403,7 @@ static struct current_mode
     DEVMODEW mode;
 } *current_modes;
 static int current_mode_count;
+static BOOL has_xrandr14;
 
 static pthread_mutex_t xrandr_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -688,6 +689,54 @@ fallback:
 
     return IsRectEmpty( &primary_rect ) ? first_rect : primary_rect;
 }
+
+#ifdef SONAME_LIBXCB_PRESENT
+/* Present chooses the CRTC covering the drawable. Only use an unambiguous
+ * point on a single active output in the current RandR configuration. */
+BOOL xrandr_get_present_point( const DEVMODEW *mode, POINT *point )
+{
+    XRRScreenResources *resources;
+    RECT primary, target, rect;
+    RRMode id = None;
+    XRRCrtcInfo *crtc;
+    BOOL ret = FALSE;
+    int i;
+
+    if (!has_xrandr14 || !(resources = xrandr_get_screen_resources())) return FALSE;
+    primary = get_primary_rect( resources );
+    if (IsRectEmpty( &primary )) goto done;
+    SetRect( &target, 0, 0, mode->dmPelsWidth, mode->dmPelsHeight );
+    OffsetRect( &target, primary.left + mode->dmPosition.x, primary.top + mode->dmPosition.y );
+    point->x = (target.left + target.right) / 2;
+    point->y = (target.top + target.bottom) / 2;
+    if (point->x > SHRT_MAX || point->y > SHRT_MAX) goto done;
+
+    for (i = 0; i < resources->ncrtc; i++)
+    {
+        if (!(crtc = pXRRGetCrtcInfo( gdi_display, resources, resources->crtcs[i] ))) goto done;
+        SetRect( &rect, crtc->x, crtc->y, crtc->x + crtc->width, crtc->y + crtc->height );
+        if (crtc->mode && PtInRect( &rect, *point ))
+        {
+            if (id || crtc->noutput != 1 || !EqualRect( &rect, &target ))
+            {
+                pXRRFreeCrtcInfo( crtc );
+                goto done;
+            }
+            id = crtc->mode;
+        }
+        pXRRFreeCrtcInfo( crtc );
+    }
+    for (i = 0; i < resources->nmode; i++)
+    {
+        if (resources->modes[i].id != id) continue;
+        ret = get_frequency( &resources->modes[i] ) == mode->dmDisplayFrequency;
+        break;
+    }
+done:
+    pXRRFreeScreenResources( resources );
+    return ret;
+}
+#endif
 
 static BOOL is_crtc_primary( RECT primary, const XRRCrtcInfo *crtc )
 {
@@ -1749,6 +1798,7 @@ void X11DRV_XRandR_Init(void)
         settings_handler.get_current_mode = xrandr14_get_current_mode;
         settings_handler.set_current_mode = xrandr14_set_current_mode;
         X11DRV_Settings_SetHandler( &settings_handler );
+        has_xrandr14 = TRUE;
     }
 #endif
 }

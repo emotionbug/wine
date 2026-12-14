@@ -74,6 +74,8 @@ AC_ARG_WITH(xinput,    AS_HELP_STRING([--without-xinput],[do not use the Xinput 
             [if test "x$withval" = "xno"; then ac_cv_header_X11_extensions_XInput_h=no; fi])
 AC_ARG_WITH(xinput2,   AS_HELP_STRING([--without-xinput2],[do not use the Xinput 2 extension]),
             [if test "x$withval" = "xno"; then ac_cv_header_X11_extensions_XInput2_h=no; fi])
+AC_ARG_WITH(xpresent,  AS_HELP_STRING([--without-xpresent],[do not use the X Present extension]),
+            [if test "x$withval" = "xno"; then ac_cv_header_xcb_present_h=no; fi])
 AC_ARG_WITH(xrandr,    AS_HELP_STRING([--without-xrandr],[do not use Xrandr (multi-monitor support)]),
             [if test "x$withval" = "xno"; then ac_cv_header_X11_extensions_Xrandr_h=no; fi])
 AC_ARG_WITH(xrender,   AS_HELP_STRING([--without-xrender],[do not use the Xrender extension]),
@@ -1383,6 +1385,12 @@ then
         fi
         WINE_NOTICE_WITH(xrandr,[test "x$ac_cv_lib_soname_Xrandr" = "x"],
                          [libxrandr ${notice_platform}development files not found, XRandr won't be supported.])
+
+        dnl *** Check for X Present extension
+        AC_CHECK_HEADER([xcb/present.h],
+                        [WINE_CHECK_SONAME(xcb-present,xcb_present_notify_msc,,,[$X_LIBS])])
+        WINE_NOTICE_WITH(xpresent,[test "x$ac_cv_lib_soname_xcb_present" = "x"],
+                         [libxcb-present ${notice_platform}development files not found, X Present won't be supported.])
 
         dnl *** Check for Xfixes extension
         if test "$ac_cv_header_X11_extensions_Xfixes_h" = "yes"
