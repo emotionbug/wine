@@ -117,6 +117,7 @@ struct source
     char path[MAX_PATH];
     unsigned int id;        /* global GDI display index */
     unsigned int vidpn_id;  /* adapter-local source index */
+    char driver_name[64];
     struct gpu *gpu;
     HKEY key;
     UINT dpi;
@@ -708,6 +709,13 @@ static BOOL read_source_from_registry( unsigned int index, struct source *source
     source->vidpn_id = strtoul( ptr + 1, &end, 16 );
     if (end == ptr + 1 || *end) return FALSE;
     if (!(hkey = reg_open_ascii_key( config_key, source->path ))) return FALSE;
+
+    if (query_reg_ascii_value( hkey, "DriverName", value, sizeof(buffer) ) && value->Type == REG_SZ &&
+        value->DataLength / sizeof(WCHAR) <= ARRAY_SIZE(source->driver_name))
+    {
+        for (i = 0; i + 1 < value->DataLength / sizeof(WCHAR); ++i) source->driver_name[i] = value_str[i];
+        source->driver_name[i] = 0;
+    }
 
     /* StateFlags */
     if (query_reg_ascii_value( hkey, "StateFlags", value, sizeof(buffer) ) && value->Type == REG_DWORD)
@@ -1879,6 +1887,7 @@ static BOOL write_source_to_registry( struct source *source )
     /* Following information is Wine specific, it doesn't really exist on Windows. */
     source->key = reg_create_ascii_key( NULL, source->path, REG_OPTION_VOLATILE, NULL );
     set_reg_ascii_value( source->key, "GPUID", gpu->path );
+    set_reg_ascii_value( source->key, "DriverName", source->driver_name );
     set_reg_value( source->key, state_flagsW, REG_DWORD, &source->state_flags,
                    sizeof(source->state_flags) );
     set_reg_value( source->key, dpiW, REG_DWORD, &source->dpi, sizeof(source->dpi) );
@@ -1921,6 +1930,7 @@ static void add_source( const char *name, UINT state_flags, UINT dpi, void *para
         ctx->has_primary = TRUE;
     }
     source->dpi = dpi;
+    if (strlen( name ) < sizeof(source->driver_name)) strcpy( source->driver_name, name );
 
     /* Wine specific config key where source settings will be held, symlinked with the logically indexed config key */
     snprintf( source->path, sizeof(source->path), "%s\\%s\\Video\\%s\\Sources\\%s", config_keyA,
@@ -8202,6 +8212,41 @@ NTSTATUS WINAPI NtGdiDdDDIOpenAdapterFromDeviceName( D3DKMT_OPENADAPTERFROMDEVIC
 done:
     free( name );
     TRACE( "%s -> %#x.\n", debugstr_w(desc->pDeviceName), status );
+    return status;
+}
+
+NTSTATUS wait_for_vertical_blank( const LUID *luid, UINT id )
+{
+    struct source *source;
+    UINT64 serial;
+    NTSTATUS status;
+
+    if (!lock_display_devices( FALSE )) return STATUS_DEVICE_NOT_READY;
+    if (!(source = find_vidpn_source( luid, id )))
+    {
+        unlock_display_devices();
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (!(source->state_flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || is_detached_mode( &source->current ))
+    {
+        unlock_display_devices();
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    if (source->monitor_count != 1 || !source->driver_name[0] || is_virtual_desktop())
+    {
+        unlock_display_devices();
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    /* The display driver may need to service a mode change while we wait. */
+    source_acquire( source );
+    serial = monitor_update_serial;
+    unlock_display_devices();
+
+    status = user_driver->pWaitForVerticalBlank( source->driver_name, &source->physical, serial );
+    source_release( source );
+    if (!status && serial != get_monitor_update_serial()) return STATUS_DEVICE_NOT_READY;
     return status;
 }
 

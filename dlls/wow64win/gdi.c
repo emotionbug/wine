@@ -1599,6 +1599,13 @@ NTSTATUS WINAPI wow64_NtGdiDdDDIWaitForSynchronizationObjectFromCpu( UINT *args 
     return NtGdiDdDDIWaitForSynchronizationObjectFromCpu( &desc );
 }
 
+NTSTATUS WINAPI wow64_NtGdiDdDDIWaitForVerticalBlankEvent( UINT *args )
+{
+    const D3DKMT_WAITFORVERTICALBLANKEVENT *desc = get_ptr( &args );
+
+    return NtGdiDdDDIWaitForVerticalBlankEvent( desc );
+}
+
 NTSTATUS WINAPI wow64_NtGdiDeleteClientObj( UINT *args )
 {
     HGDIOBJ obj = get_handle( &args );

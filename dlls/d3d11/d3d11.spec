@@ -40,6 +40,6 @@
 @ stub D3DKMTSignalSynchronizationObject
 @ stub D3DKMTUnlock
 @ stub D3DKMTWaitForSynchronizationObject
-@ stub D3DKMTWaitForVerticalBlankEvent
+@ stdcall D3DKMTWaitForVerticalBlankEvent(ptr) gdi32.D3DKMTWaitForVerticalBlankEvent
 @ stub OpenAdapter10
 @ stub OpenAdapter10_2
