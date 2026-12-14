@@ -193,6 +193,7 @@ extern void register_builtin_classes(void);
 extern void register_desktop_class(void);
 
 /* imm.c */
+extern LRESULT handle_ime_notify( HWND hwnd, WPARAM wparam, LPARAM lparam );
 extern LRESULT ime_driver_call( HWND hwnd, enum wine_ime_call call, WPARAM wparam, LPARAM lparam,
                                 struct ime_driver_call_params *params );
 

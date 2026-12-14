@@ -1569,7 +1569,7 @@ BOOL X11DRV_KeyEvent( HWND hwnd, XEvent *xev )
 
     if (status == XLookupChars)
     {
-        xim_set_result_string( hwnd, Str, ascii_chars );
+        xim_set_result_string( hwnd, xic, Str, ascii_chars );
         if (buf != Str)
             free( Str );
         return TRUE;

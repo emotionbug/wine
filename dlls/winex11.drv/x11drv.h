@@ -417,8 +417,6 @@ struct x11drv_thread_data
     HWND     keymapnotify_hwnd;    /* window that should receive modifier release events */
     XIM      xim;                  /* input method */
     HWND     last_xic_hwnd;        /* last xic window */
-    HWND     xim_reset_hwnd;       /* window whose preedit was reset by IMM */
-    WCHAR   *xim_reset_text;       /* already handled by IMM, until the next key */
     XFontSet font_set;             /* international text drawing font set */
     Window   selection_wnd;        /* window used for selection interactions */
     unsigned long warp_serial;     /* serial number of last pointer warp request */
@@ -685,6 +683,9 @@ struct x11drv_win_data
     struct window_rects rects;  /* window rects in monitor DPI, relative to parent client area */
     struct host_window *parent; /* the host window parent, frame or embedder, NULL if root_window */
     XIC         xic;            /* X input context */
+    HWND        xim_focus;      /* focused child which owns the XIM input */
+    HIMC        xim_himc;       /* input context associated with that child */
+    WCHAR      *xim_reset_text; /* already handled by IMM, until the next key on this IC */
     WCHAR      *preedit_text;   /* current XIM composition, if any */
     DWORD       preedit_cursor;
     UINT        managed : 1;    /* is window managed? */
@@ -936,8 +937,9 @@ extern struct x11drv_display_device_handler desktop_handler;
 extern BOOL xim_init( const WCHAR *input_style );
 extern void xim_thread_attach( struct x11drv_thread_data *data );
 extern BOOL xim_in_compose_mode( HWND hwnd );
-extern BOOL xim_filter_event( struct x11drv_thread_data *data, XEvent *event );
-extern void xim_set_result_string( HWND hwnd, const char *str, UINT count );
+extern BOOL xim_filter_event( struct x11drv_thread_data *thread, XEvent *event );
+extern void xim_set_result_string( HWND hwnd, XIC xic, const char *str, UINT count );
+extern void xim_destroy_ic( struct x11drv_win_data *data );
 extern XIC X11DRV_get_ic( HWND hwnd );
 extern void xim_set_focus( HWND hwnd, BOOL focus );
 

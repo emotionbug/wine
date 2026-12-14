@@ -513,17 +513,18 @@ BOOL WINAPI ImeSetActiveContext( HIMC himc, BOOL flag )
     INPUTCONTEXT *ctx;
     UINT msg;
 
-    TRACE( "himc %p, flag %#x stub!\n", himc, flag );
-    if (!flag && (msg = ime_set_composition_status( himc, FALSE )))
+    TRACE( "himc %p, flag %#x\n", himc, flag );
+    if (flag) return TRUE;
+
+    msg = ime_set_composition_status( himc, FALSE );
+    if ((ctx = ImmLockIMC( himc )))
     {
-        if ((ctx = ImmLockIMC( himc )))
-        {
-            input_context_set_comp_str( ctx, NULL, 0 );
-            ImmUnlockIMC( himc );
-        }
-        ime_send_message( himc, msg, 0, 0 );
+        if (ctx->hWnd) NtUserNotifyIMEStatus( ctx->hWnd, WINE_IME_STATUS_DEACTIVATE );
+        if (msg) input_context_set_comp_str( ctx, NULL, 0 );
+        ImmUnlockIMC( himc );
     }
-    if (!flag) imm_set_open_status( himc, FALSE, TRUE );
+    if (msg) ime_send_message( himc, msg, 0, 0 );
+    imm_set_open_status( himc, FALSE, TRUE );
     return TRUE;
 }
 
@@ -712,8 +713,9 @@ BOOL WINAPI NotifyIME( HIMC himc, DWORD action, DWORD index, DWORD value )
             }
             break;
         case IMC_SETOPENSTATUS:
+            if (ctx->hWnd && ctx->hWnd == GetFocus() && NtUserGetWindowInputContext( ctx->hWnd ) == himc)
+                NtUserNotifyIMEStatus( ctx->hWnd, !!ctx->fOpen );
             if (!ctx->fOpen) ImmNotifyIME( himc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0 );
-            NtUserNotifyIMEStatus( ctx->hWnd, ctx->fOpen );
             break;
         }
         break;

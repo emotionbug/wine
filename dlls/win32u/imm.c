@@ -36,8 +36,10 @@ WINE_DEFAULT_DEBUG_CHANNEL(imm);
 struct ime_update
 {
     struct list entry;
-    WORD vkey;
-    WORD scan;
+    HWND hwnd;
+    HIMC himc;
+    UINT vkey;
+    UINT scan;
     BOOL key_consumed;
     DWORD cursor_pos;
     WCHAR *comp_str;
@@ -55,6 +57,7 @@ struct imm_thread_data
 {
     struct list entry;
     DWORD thread_id;
+    struct list updates;
     HWND  default_hwnd;
     BOOL  disable_ime;
     UINT  window_cnt;
@@ -62,7 +65,6 @@ struct imm_thread_data
 
 static struct list thread_data_list = LIST_INIT( thread_data_list );
 static pthread_mutex_t imm_mutex = PTHREAD_MUTEX_INITIALIZER;
-static struct list ime_updates = LIST_INIT( ime_updates );
 static BOOL disable_ime;
 
 static struct imc *get_imc_ptr( HIMC handle )
@@ -259,6 +261,7 @@ static struct imm_thread_data *get_imm_thread_data(void)
         struct imm_thread_data *data;
         if (!(data = calloc( 1, sizeof( *data )))) return NULL;
         data->thread_id = GetCurrentThreadId();
+        list_init( &data->updates );
 
         pthread_mutex_lock( &imm_mutex );
         list_add_tail( &thread_data_list, &data->entry );
@@ -404,9 +407,13 @@ void cleanup_imm_thread(void)
 
     if (thread_info->imm_thread_data)
     {
+        struct ime_update *update, *next;
+
         pthread_mutex_lock( &imm_mutex );
         list_remove( &thread_info->imm_thread_data->entry );
         pthread_mutex_unlock( &imm_mutex );
+        LIST_FOR_EACH_ENTRY_SAFE( update, next, &thread_info->imm_thread_data->updates, struct ime_update, entry )
+            free( update );
         free( thread_info->imm_thread_data );
         thread_info->imm_thread_data = NULL;
     }
@@ -439,14 +446,45 @@ NTSTATUS WINAPI NtUserBuildHimcList( UINT thread_id, UINT count, HIMC *buffer, U
     return STATUS_SUCCESS;
 }
 
+static BOOL queue_ime_update( HWND hwnd, struct ime_update *update )
+{
+    GUITHREADINFO info = { .cbSize = sizeof(info) };
+    struct imm_thread_data *data;
+    static UINT ime_update_count;
+    DWORD tid;
+    BOOL ret = FALSE;
+
+    /* Drivers may post from a different thread and may only know the
+     * top-level window. Resolve the actual recipient before posting. */
+    if (!(tid = get_window_thread( hwnd, NULL ))) return FALSE;
+    if (!NtUserGetGUIThreadInfo( tid, &info ) || !info.hwndFocus) return FALSE;
+    if (hwnd != info.hwndFocus && hwnd != NtUserGetAncestor( info.hwndFocus, GA_ROOT )) return FALSE;
+    update->hwnd = info.hwndFocus;
+    if (!(update->himc = get_window_input_context( update->hwnd ))) return FALSE;
+    if (!(tid = get_window_thread( update->hwnd, NULL ))) return FALSE;
+
+    pthread_mutex_lock( &imm_mutex );
+    LIST_FOR_EACH_ENTRY( data, &thread_data_list, struct imm_thread_data, entry )
+    {
+        if (data->thread_id != tid || !data->default_hwnd) continue;
+        update->vkey = VK_PROCESSKEY;
+        update->scan = ++ime_update_count;
+        /* A thread message survives destruction of the target window, so
+         * the queued data can always be collected by the receiving thread. */
+        if ((ret = NtUserPostThreadMessage( tid, WM_WINE_IME_NOTIFY, IMN_WINE_SET_COMP_STRING, update->scan )))
+            list_add_tail( &data->updates, &update->entry );
+        break;
+    }
+    pthread_mutex_unlock( &imm_mutex );
+    return ret;
+}
+
 static void post_ime_update( HWND hwnd, UINT cursor_pos, WCHAR **strings, struct ime_update **ret )
 {
-    static UINT ime_update_count;
-
     WCHAR *comp_str = strings[0], *result_str = strings[1];
-    UINT id = -1, comp_len, result_len, prev_result_len;
+    UINT comp_len, result_len, prev_result_len;
     struct ime_update *update, *previous;
-    WCHAR *prev_result_str, *tmp;
+    WCHAR *prev_result_str;
 
     TRACE( "hwnd %p, cursor_pos %u - %u, comp_str %s, result_str %s\n", hwnd, LOWORD(cursor_pos),
            HIWORD(cursor_pos), debugstr_w(comp_str), debugstr_w(result_str) );
@@ -459,45 +497,29 @@ static void post_ime_update( HWND hwnd, UINT cursor_pos, WCHAR **strings, struct
     else prev_result_str = previous->result_str;
     prev_result_len = prev_result_str ? wcslen( prev_result_str ) + 1 : 0;
 
-    if (!prev_result_len && !result_len) tmp = NULL;
-    else if (!(tmp = malloc( (prev_result_len + result_len) * sizeof(WCHAR) ))) return;
+    if (prev_result_len && result_len) prev_result_len--; /* omit the first terminator */
+    if (!(update = malloc( offsetof(struct ime_update, buffer[comp_len + prev_result_len + result_len]) ))) return;
 
-    if (prev_result_len && result_len) prev_result_len -= 1; /* concat both strings */
-    if (prev_result_len) memcpy( tmp, prev_result_str, prev_result_len * sizeof(WCHAR) );
-    if (result_len) memcpy( tmp + prev_result_len, result_str, result_len * sizeof(WCHAR) );
-    result_len += prev_result_len;
-    result_str = tmp;
-
-    if (!(update = malloc( offsetof(struct ime_update, buffer[comp_len + result_len]) )))
-    {
-        free( tmp );
-        return;
-    }
     update->cursor_pos = cursor_pos;
     update->comp_str = comp_str ? memcpy( update->buffer, comp_str, comp_len * sizeof(WCHAR) ) : NULL;
-    update->result_str = result_str ? memcpy( update->buffer + comp_len, result_str, result_len * sizeof(WCHAR) ) : NULL;
+    update->result_str = prev_result_len || result_len ? update->buffer + comp_len : NULL;
+    if (prev_result_len) memcpy( update->result_str, prev_result_str, prev_result_len * sizeof(WCHAR) );
+    if (result_len) memcpy( update->result_str + prev_result_len, result_str, result_len * sizeof(WCHAR) );
 
+    update->key_consumed = TRUE;
     if (!previous)
     {
-        pthread_mutex_lock( &imm_mutex );
-        id = update->scan = ++ime_update_count;
-        update->vkey = VK_PROCESSKEY;
-        update->key_consumed = TRUE;
-        list_add_tail( &ime_updates, &update->entry );
-        pthread_mutex_unlock( &imm_mutex );
-
-        NtUserPostMessage( hwnd, WM_WINE_IME_NOTIFY, IMN_WINE_SET_COMP_STRING, id );
+        if (!queue_ime_update( hwnd, update )) free( update );
     }
     else
     {
         update->scan = previous->scan;
         update->vkey = previous->vkey;
-        update->key_consumed = TRUE;
+        update->hwnd = previous->hwnd;
+        update->himc = previous->himc;
         free( previous );
         *ret = update;
     }
-
-    free( tmp );
 }
 
 static UINT get_comp_clause_count( UINT comp_len, UINT cursor_begin, UINT cursor_end )
@@ -542,14 +564,51 @@ static void set_comp_attr( BYTE *comp_attr, UINT comp_attr_len, UINT cursor_begi
     }
 }
 
-static struct ime_update *find_ime_update( WORD vkey, WORD scan )
+static struct ime_update *find_ime_update( UINT vkey, UINT scan )
 {
+    struct imm_thread_data *data = get_user_thread_info()->imm_thread_data;
     struct ime_update *update;
 
-    LIST_FOR_EACH_ENTRY( update, &ime_updates, struct ime_update, entry )
+    if (!data) return NULL;
+    LIST_FOR_EACH_ENTRY( update, &data->updates, struct ime_update, entry )
         if (update->vkey == vkey && update->scan == scan) return update;
 
     return NULL;
+}
+
+LRESULT handle_ime_notify( HWND hwnd, WPARAM wparam, LPARAM lparam )
+{
+    HWND ime_hwnd = get_default_ime_window( 0 );
+    struct ime_update *update;
+    HIMC himc;
+    LRESULT ret = 0;
+
+    if (LOWORD(wparam) != IMN_WINE_SET_COMP_STRING)
+    {
+        /* The driver posts the status and the associated context together. */
+        if (!ime_hwnd || !hwnd || hwnd != get_focus() || !lparam ||
+            get_window_input_context( hwnd ) != UlongToHandle(lparam)) return 0;
+        return send_message( ime_hwnd, WM_IME_NOTIFY, LOWORD(wparam), HIWORD(wparam) );
+    }
+
+    pthread_mutex_lock( &imm_mutex );
+    if ((update = find_ime_update( VK_PROCESSKEY, lparam )))
+    {
+        hwnd = update->hwnd;
+        himc = update->himc;
+    }
+    pthread_mutex_unlock( &imm_mutex );
+    if (!update) return 0;
+
+    if (ime_hwnd && hwnd == get_focus() && get_window_input_context( hwnd ) == himc)
+        ret = send_message( ime_hwnd, WM_IME_NOTIFY, wparam, lparam );
+
+    /* The context may have changed or the IME may not have read the data. */
+    pthread_mutex_lock( &imm_mutex );
+    if ((update = find_ime_update( VK_PROCESSKEY, lparam ))) list_remove( &update->entry );
+    pthread_mutex_unlock( &imm_mutex );
+    free( update );
+    return ret;
 }
 
 static UINT ime_to_tascii_ex( UINT vkey, UINT lparam, const BYTE *state, COMPOSITIONSTRING *compstr,
@@ -564,7 +623,7 @@ static UINT ime_to_tascii_ex( UINT vkey, UINT lparam, const BYTE *state, COMPOSI
 
     pthread_mutex_lock( &imm_mutex );
 
-    if (!(update = find_ime_update( vkey, lparam )))
+    if (!(update = find_ime_update( vkey, lparam )) || update->himc != himc)
     {
         pthread_mutex_unlock( &imm_mutex );
         return STATUS_NOT_FOUND;
@@ -664,11 +723,14 @@ LRESULT ime_driver_call( HWND hwnd, enum wine_ime_call call, WPARAM wparam, LPAR
     case WINE_IME_TO_ASCII_EX:
         if (params->state)
         {
+            struct imm_thread_data *data = get_imm_thread_data();
             struct ime_update *update;
 
-            if (!(update = calloc( 1, sizeof(*update) ))) return STATUS_NO_MEMORY;
-            update->scan = LOWORD(lparam);
-            update->vkey = LOWORD(wparam);
+            if (!data || !(update = calloc( 1, sizeof(*update) ))) return STATUS_NO_MEMORY;
+            update->scan = lparam;
+            update->vkey = wparam;
+            update->hwnd = hwnd;
+            update->himc = params->himc;
 
             res = user_driver->pImeToAsciiEx( wparam, lparam, params->state, &update );
             if (!update->key_consumed) free( update );
@@ -676,7 +738,7 @@ LRESULT ime_driver_call( HWND hwnd, enum wine_ime_call call, WPARAM wparam, LPAR
             {
                 update->key_consumed = !res;
                 pthread_mutex_lock( &imm_mutex );
-                list_add_tail( &ime_updates, &update->entry );
+                list_add_tail( &data->updates, &update->entry );
                 pthread_mutex_unlock( &imm_mutex );
                 res = STATUS_SUCCESS;
             }
@@ -702,6 +764,21 @@ LRESULT ime_driver_call( HWND hwnd, enum wine_ime_call call, WPARAM wparam, LPAR
  */
 void WINAPI NtUserNotifyIMEStatus( HWND hwnd, UINT status )
 {
+    struct imm_thread_data *data = get_user_thread_info()->imm_thread_data;
+    struct ime_update *update, *next;
+
+    /* Focus or the input context can change back before the posted message is read. */
+    if (data && (!status || status == WINE_IME_STATUS_DEACTIVATE))
+    {
+        pthread_mutex_lock( &imm_mutex );
+        LIST_FOR_EACH_ENTRY_SAFE( update, next, &data->updates, struct ime_update, entry )
+        {
+            if (update->hwnd != hwnd || update->vkey != VK_PROCESSKEY) continue;
+            list_remove( &update->entry );
+            free( update );
+        }
+        pthread_mutex_unlock( &imm_mutex );
+    }
     user_driver->pNotifyIMEStatus( hwnd, status );
 }
 

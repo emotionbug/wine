@@ -2547,14 +2547,7 @@ static void destroy_whole_window( struct x11drv_win_data *data, BOOL already_des
     data->net_wm_icon_serial = 0;
     data->reparenting = 0;
 
-    if (data->xic)
-    {
-        XUnsetICFocus( data->xic );
-        XDestroyIC( data->xic );
-        data->xic = 0;
-        free( data->preedit_text );
-        data->preedit_text = NULL;
-    }
+    xim_destroy_ic( data );
     /* Outlook stops processing messages after destroying a dialog, so we need an explicit flush */
     XFlush( data->display );
     NtUserRemoveProp( data->hwnd, whole_window_prop );

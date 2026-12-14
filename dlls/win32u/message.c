@@ -2222,11 +2222,7 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
         FIXME( "Unexpected non-hardware WM_WINE_SETCURSOR message\n" );
         return FALSE;
     case WM_WINE_IME_NOTIFY:
-    {
-        HWND ime_hwnd = get_default_ime_window( hwnd );
-        if (!ime_hwnd || ime_hwnd == NtUserGetParent( hwnd )) return 0;
-        return send_message( ime_hwnd, WM_IME_NOTIFY, wparam, lparam );
-    }
+        return handle_ime_notify( hwnd, wparam, lparam );
     case WM_WINE_WINDOW_STATE_CHANGED:
     {
         UINT state_cmd, swp_flags;

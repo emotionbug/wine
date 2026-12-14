@@ -663,6 +663,9 @@ enum wine_internal_message
 #define IMN_WINE_SET_COMP_STRING  0x0010
 #define IMN_WINE_SET_PREEDIT_STATE 0x0011
 
+/* Discard an old composition without changing the input method's open status. */
+#define WINE_IME_STATUS_DEACTIVATE 2
+
 /* not compatible with Windows */
 #define MAKE_FNID(index) ((WORD)(0x8000 | (index)))
 
