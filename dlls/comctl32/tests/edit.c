@@ -3727,26 +3727,26 @@ static void test_input_restrictions(void)
     SendMessageW(hwnd, WM_IME_COMPOSITION, 0, 0);
     SendMessageW(hwnd, WM_CHAR, 0x4e00, 1);
     SendMessageW(hwnd, WM_CHAR, 0x1a82, 1);
-    todo_wine ok(!SendMessageW(hwnd, WM_UNICHAR, UNICODE_NOCHAR, 0), "Unexpected WM_UNICHAR support.\n");
+    ok(!SendMessageW(hwnd, WM_UNICHAR, UNICODE_NOCHAR, 0), "Unexpected WM_UNICHAR support.\n");
     SendMessageW(hwnd, WM_UNICHAR, '5', 1);
-    todo_wine ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection changed.\n");
+    ok(SendMessageW(hwnd, EM_GETSEL, 0, 0) == MAKELONG(1, 3), "Selection changed.\n");
     SendMessageW(hwnd, WM_CHAR, 0xff15, 1);
     SendMessageW(hwnd, WM_CHAR, 0x0666, 1);
     GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
-    todo_wine ok(!wcscmp(text, L"1\xff15\x0666" L"4"), "Got %s.\n", wine_dbgstr_w(text));
+    ok(!wcscmp(text, L"1\xff15\x0666" L"4"), "Got %s.\n", wine_dbgstr_w(text));
     DestroyWindow(hwnd);
 
     hwnd = create_editcontrolW(ES_PASSWORD, 0);
-    todo_wine ok(!ImmGetContext(hwnd), "Password edit has an input context.\n");
+    ok(!ImmGetContext(hwnd), "Password edit has an input context.\n");
     SendMessageW(hwnd, EM_SETPASSWORDCHAR, 0, 0);
     if ((himc = ImmCreateContext()))
     {
         ImmAssociateContext(hwnd, himc);
         SendMessageW(hwnd, EM_SETREADONLY, TRUE, 0);
-        todo_wine ok(!ImmGetContext(hwnd), "Read-only edit has an input context.\n");
+        ok(!ImmGetContext(hwnd), "Read-only edit has an input context.\n");
         SendMessageW(hwnd, EM_SETPASSWORDCHAR, '*', 0);
         SendMessageW(hwnd, EM_SETREADONLY, FALSE, 0);
-        todo_wine ok(!ImmGetContext(hwnd), "Password edit regained its context too early.\n");
+        ok(!ImmGetContext(hwnd), "Password edit regained its context too early.\n");
         SendMessageW(hwnd, EM_SETPASSWORDCHAR, 0, 0);
         ok(ImmAssociateContext(hwnd, NULL) == himc, "Custom context not restored.\n");
         ImmDestroyContext(himc);

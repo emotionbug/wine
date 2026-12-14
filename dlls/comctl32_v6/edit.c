@@ -39,11 +39,13 @@
 #include "winbase.h"
 #include "winnt.h"
 #include "wingdi.h"
+#include "winnls.h"
 #include "imm.h"
 #include "usp10.h"
 #include "commctrl.h"
 #include "comctl32.h"
 #include "wine/debug.h"
+#include "wine/ime.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(edit);
 
@@ -138,6 +140,7 @@ typedef struct
 	 * IME Data
 	 */
 	UINT ime_status;        /* IME status flag */
+	HIMC saved_himc;        /* context detached for password or read-only input */
 
 	/*
 	 * Uniscribe Data
@@ -1708,6 +1711,7 @@ static void EDIT_UpdateImmCompositionWindow(EDITSTATE *es, UINT x, UINT y)
         .rcArea = es->format_rect,
     };
     HIMC himc = ImmGetContext(es->hwndSelf);
+    if (!himc) return;
     ImmSetCompositionWindow(himc, &form);
     ImmReleaseContext(es->hwndSelf, himc);
 }
@@ -2811,6 +2815,23 @@ static void EDIT_EM_SetMargins(EDITSTATE *es, INT action,
 }
 
 
+static void EDIT_UpdateImmContext(EDITSTATE *es)
+{
+    HIMC current, target = NULL;
+
+    /* The application may have supplied its own context. Keep it until
+     * both the password and read-only restrictions have been removed. */
+    if (!(es->style & (ES_PASSWORD | ES_READONLY)))
+    {
+        if (!(target = es->saved_himc)) return;
+    }
+    current = ImmGetContext(es->hwndSelf);
+    if (!current && !target) return;
+    if (current) ImmReleaseContext(es->hwndSelf, current);
+    es->saved_himc = current;
+    ImmAssociateContext(es->hwndSelf, target);
+}
+
 /*********************************************************************
  *
  *	EM_SETPASSWORDCHAR
@@ -3032,6 +3053,7 @@ static inline void EDIT_WM_Cut(EDITSTATE *es)
 static LRESULT EDIT_WM_Char(EDITSTATE *es, WCHAR c)
 {
         BOOL control;
+        WORD type;
 
 	if (es->bCaptureState)
 		return 1;
@@ -3094,12 +3116,13 @@ static LRESULT EDIT_WM_Char(EDITSTATE *es, WCHAR c)
 		break;
 
 	default:
-		/*If Edit control style is ES_NUMBER allow users to key in only numeric values*/
-		if( (es->style & ES_NUMBER) && !( c >= '0' && c <= '9') )
-			break;
-
-		if (!(es->style & ES_READONLY) && (c >= ' ') && (c != 127))
-			EDIT_EM_ReplaceSel(es, TRUE, &c, 1, TRUE, TRUE);
+		if ((es->style & ES_READONLY) || c < ' ' || c == 127) break;
+		if (es->style & ES_NUMBER)
+		{
+			GetStringTypeW(CT_CTYPE1, &c, 1, &type);
+			if (!(type & C1_DIGIT)) break;
+		}
+		EDIT_EM_ReplaceSel(es, TRUE, &c, 1, TRUE, TRUE);
 		break;
 	}
     return 1;
@@ -3738,6 +3761,7 @@ static void EDIT_UpdateImmCompositionFont(EDITSTATE *es)
 {
     LOGFONTW composition_font;
     HIMC himc = ImmGetContext(es->hwndSelf);
+    if (!himc) return;
     GetObjectW(es->font, sizeof(LOGFONTW), &composition_font);
     ImmSetCompositionFontW(himc, &composition_font);
     ImmReleaseContext(es->hwndSelf, himc);
@@ -4250,41 +4274,29 @@ static BOOL EDIT_EM_GetCueBanner(EDITSTATE *es, WCHAR *buf, DWORD size)
  * The Following code is to handle inline editing from IMEs
  */
 
-static void EDIT_GetResultStr(HIMC hIMC, EDITSTATE *es)
+static BOOL EDIT_UseImeChars(void)
 {
-    LONG buflen;
-    LPWSTR lpResultStr;
+    HKL hkl = GetKeyboardLayout(0);
+    DWORD conversion = ImmGetProperty(hkl, IGP_CONVERSION);
 
-    buflen = ImmGetCompositionStringW(hIMC, GCS_RESULTSTR, NULL, 0);
-    if (buflen <= 0)
-    {
-        return;
-    }
-
-    lpResultStr = Alloc(buflen);
-    if (!lpResultStr)
-    {
-        ERR("Unable to alloc buffer for IME string\n");
-        return;
-    }
-
-    ImmGetCompositionStringW(hIMC, GCS_RESULTSTR, lpResultStr, buflen);
-    EDIT_EM_ReplaceSel(es, TRUE, lpResultStr, buflen / sizeof(WCHAR), TRUE, TRUE);
-    Free(lpResultStr);
+    return wine_ime_uses_char_input(conversion, ImmGetProperty(hkl, IGP_SENTENCE));
 }
 
-static void EDIT_ImeComposition(HWND hwnd, LPARAM CompFlag, EDITSTATE *es)
+static void EDIT_GetResultStr(EDITSTATE *es)
 {
-    HIMC hIMC;
+    HIMC himc;
+    WCHAR *str = NULL;
+    LONG size;
 
-    hIMC = ImmGetContext(hwnd);
-    if (!hIMC)
-        return;
+    if (!(himc = ImmGetContext(es->hwndSelf))) return;
+    size = ImmGetCompositionStringW(himc, GCS_RESULTSTR, NULL, 0);
+    if (size > 0 && (str = Alloc(size)))
+        size = ImmGetCompositionStringW(himc, GCS_RESULTSTR, str, size);
+    ImmReleaseContext(es->hwndSelf, himc);
 
-    if (CompFlag & GCS_RESULTSTR)
-        EDIT_GetResultStr(hIMC, es);
-
-    ImmReleaseContext(hwnd, hIMC);
+    if (!str) return;
+    if (size > 0) EDIT_EM_ReplaceSel(es, TRUE, str, size / sizeof(WCHAR), TRUE, TRUE);
+    Free(str);
 }
 
 
@@ -4419,6 +4431,7 @@ static LRESULT EDIT_WM_Create(EDITSTATE *es, const WCHAR *name)
      * not fully initialized), we should be very careful which
      * functions can be called, and in what order.
      */
+    EDIT_UpdateImmContext(es);
     EDIT_WM_SetFont(es, 0, FALSE);
     EDIT_EM_EmptyUndoBuffer(es);
 
@@ -4633,6 +4646,7 @@ static LRESULT CALLBACK EDIT_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 
     case EM_SETPASSWORDCHAR:
         result = EDIT_EM_SetPasswordChar(es, wParam);
+        EDIT_UpdateImmContext(es);
         break;
 
     case EM_EMPTYUNDOBUFFER:
@@ -4658,6 +4672,7 @@ static LRESULT CALLBACK EDIT_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             es->style &= ~ES_READONLY;
         }
 
+        EDIT_UpdateImmContext(es);
         if (old_style ^ es->style)
             InvalidateRect(es->hwndSelf, NULL, TRUE);
 
@@ -4772,21 +4787,6 @@ static LRESULT CALLBACK EDIT_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         result = EDIT_WM_Char(es, charW);
         break;
     }
-
-    case WM_UNICHAR:
-        if (wParam == UNICODE_NOCHAR) return TRUE;
-        if (wParam <= 0x000fffff)
-        {
-            if (wParam > 0xffff) /* convert to surrogates */
-            {
-                wParam -= 0x10000;
-                EDIT_WM_Char(es, (wParam >> 10) + 0xd800);
-                EDIT_WM_Char(es, (wParam & 0x03ff) + 0xdc00);
-            }
-            else
-                EDIT_WM_Char(es, wParam);
-        }
-        return 0;
 
     case WM_CLEAR:
         EDIT_WM_Clear(es);
@@ -4962,10 +4962,13 @@ static LRESULT CALLBACK EDIT_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         break;
 
     case WM_IME_COMPOSITION:
-        EDIT_EM_ReplaceSel(es, TRUE, NULL, 0, TRUE, TRUE);
-        if ((lParam & GCS_RESULTSTR) && (es->ime_status & EIMES_GETCOMPSTRATONCE))
-            EDIT_ImeComposition(hwnd, lParam, es);
-        return DefWindowProcW(hwnd, msg, wParam, lParam);
+        /* Character-based IMEs deliver their result through WM_CHAR even
+         * when the application requests the entire string at once. */
+        if ((lParam & GCS_RESULTSTR) && (es->ime_status & EIMES_GETCOMPSTRATONCE) && !EDIT_UseImeChars())
+            EDIT_GetResultStr(es);
+        else
+            result = DefWindowProcW(hwnd, msg, wParam, lParam);
+        break;
 
     case WM_IME_SELECT:
         break;
