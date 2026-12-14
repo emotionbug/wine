@@ -56,8 +56,20 @@ if [[ $driver == winex11.drv && $SOURCE == candidate ]]; then
     grep -q '^#define HAVE_XRRGETPROVIDERRESOURCES ' include/config.h
 fi
 
+if [[ $driver == winemac.drv ]]; then
+    # Wine loads FreeType by soname. Newer dyld versions don't search /usr/local/lib.
+    freetype=$(pkg-config --variable=libdir freetype2)
+    export DYLD_LIBRARY_PATH="$freetype${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+    # The hosted Mac has a display but no usable OpenGL pixel format.
+    # DXGI output enumeration and vblank don't need a 3D device.
+    export WINE_D3D_CONFIG=renderer=gdi
+fi
+
 export WINEPREFIX="$RUNNER_TEMP/wine-$SOURCE" WINEDEBUG=err+all
 export WINEDLLOVERRIDES='mscoree,mshtml,winemenubuilder.exe=d'
 trap './server/wineserver -k || :' EXIT
 ./wine wineboot.exe -i > wineboot.log 2>&1 || { tail -60 wineboot.log; exit 1; }
 ./wine ../probe.exe "$SOURCE" "$driver" 2>&1 | tee probe.log
+if grep -F 'Wine cannot find the FreeType font library' wineboot.log probe.log; then
+    exit 1
+fi
