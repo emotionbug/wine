@@ -23,9 +23,11 @@
 #include "config.h"
 
 #if defined(SONAME_LIBDRM) && defined(__linux__)
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -71,7 +73,7 @@ struct drm_wait
     struct drm_output output;
     int fd;
     DWORD failed_at;
-    NTSTATUS status;
+    NTSTATUS probe_status;
     char name[32];
     unsigned int edid_len;
     unsigned char edid[];
@@ -160,8 +162,16 @@ static BOOL matches_mode( const struct drm_output *output, const DEVMODEW *mode 
            (mode->dmDisplayFrequency <= 1 || output->mode.vrefresh == mode->dmDisplayFrequency);
 }
 
-/* Use the cache buffer for readback. The last read on success is always
- * the selected output's EDID; on failure we restore the caller's key. */
+static BOOL matches_name( const char *name, const char *connector )
+{
+    if (!strcmp( name, connector )) return TRUE;
+    /* Mutter calls HDMI-A-n outputs HDMI-n. */
+    return !strncmp( name, "HDMI-A-", 7 ) && !strncmp( connector, "HDMI-", 5 ) &&
+           !strcmp( name + 7, connector + 5 );
+}
+
+/* Both discovery paths use the cache buffer for readback. A successful wait
+ * re-reads the selected output's EDID; on failure we restore the caller's key. */
 static int match_edid( struct drm_wait *wait, int fd, uint32_t id, const unsigned char *edid )
 {
     struct drm_mode_get_blob blob = {.blob_id = id, .length = wait->edid_len, .data = (uintptr_t)wait->edid};
@@ -191,10 +201,7 @@ static BOOL check_connector( struct drm_wait *wait, int fd, uint32_t id, const D
 
         if (!type || output.type == DRM_MODE_CONNECTOR_Unknown || !matches_mode( &output, mode )) return TRUE;
         snprintf( name, sizeof(name), "%s-%u", type, output.index );
-        /* Mutter calls HDMI-A-n outputs HDMI-n. */
-        if (output.type == DRM_MODE_CONNECTOR_HDMIA && strcmp( name, wait->name ))
-            snprintf( name, sizeof(name), "HDMI-%u", output.index );
-        if (strcmp( name, wait->name )) return TRUE;
+        if (!matches_name( name, wait->name )) return TRUE;
     }
 
     /* A CRTC can have a valid mode even while it is powered off. */
@@ -202,7 +209,7 @@ static BOOL check_connector( struct drm_wait *wait, int fd, uint32_t id, const D
     if (ioctl( fd, DRM_IOCTL_CRTC_GET_SEQUENCE, &seq )) return FALSE;
     if (!seq.active)
     {
-        wait->status = STATUS_DEVICE_NOT_READY;
+        wait->probe_status = STATUS_DEVICE_NOT_READY;
         return TRUE;
     }
 
@@ -211,6 +218,55 @@ static BOOL check_connector( struct drm_wait *wait, int fd, uint32_t id, const D
     wait->fd = fd;
     wait->output = output;
     return TRUE;
+}
+
+static ssize_t read_connector_attr( int dir, const char *connector, const char *attr, void *buf, size_t size )
+{
+    char path[NAME_MAX + sizeof("/status")];
+    ssize_t len;
+    int fd;
+
+    snprintf( path, sizeof(path), "%s/%s", connector, attr );
+    if ((fd = openat( dir, path, O_RDONLY | O_CLOEXEC )) == -1) return -1;
+    len = read( fd, buf, size );
+    close( fd );
+    return len;
+}
+
+/* A primary node may belong to another seat. Only skip it if sysfs rules
+ * out every connector; never use sysfs to select a CRTC. */
+static BOOL exclude_card( struct drm_wait *wait, const char *node, const unsigned char *edid )
+{
+    const char *card = strrchr( node, '/' ) + 1;
+    size_t len = strlen( card );
+    BOOL found = FALSE, ret = FALSE;
+    char path[64], status[16];
+    struct dirent *entry;
+    ssize_t size;
+    DIR *dir;
+
+    if (snprintf( path, sizeof(path), "/sys/class/drm/%s", card ) >= sizeof(path)) return FALSE;
+    if (!(dir = opendir( path ))) return FALSE;
+    for (;;)
+    {
+        errno = 0;
+        if (!(entry = readdir( dir )))
+        {
+            ret = found && !errno;
+            break;
+        }
+        if (strncmp( entry->d_name, card, len ) || entry->d_name[len] != '-') continue;
+        found = TRUE;
+        if (!wait->edid_len && !matches_name( entry->d_name + len + 1, wait->name )) continue;
+
+        size = read_connector_attr( dirfd( dir ), entry->d_name, "status", status, sizeof(status) );
+        if (size == 13 && !memcmp( status, "disconnected\n", 13 )) continue;
+        if (!wait->edid_len || size != 10 || memcmp( status, "connected\n", 10 )) break;
+        size = read_connector_attr( dirfd( dir ), entry->d_name, "edid", wait->edid, wait->edid_len );
+        if (size != wait->edid_len || !memcmp( wait->edid, edid, wait->edid_len )) break;
+    }
+    closedir( dir );
+    return ret;
 }
 
 static BOOL find_output( struct drm_wait *wait, const DEVMODEW *mode, const unsigned char *edid )
@@ -225,12 +281,15 @@ static BOOL find_output( struct drm_wait *wait, const DEVMODEW *mode, const unsi
     ok = count < ARRAY_SIZE(devices);
     for (i = 0; ok && i < count; i++)
     {
+        const char *node;
+
         if (!(devices[i]->available_nodes & (1 << DRM_NODE_PRIMARY))) continue;
-        fd = open( devices[i]->nodes[DRM_NODE_PRIMARY], O_RDONLY | O_CLOEXEC | O_NONBLOCK );
+        node = devices[i]->nodes[DRM_NODE_PRIMARY];
+        fd = open( node, O_RDONLY | O_CLOEXEC | O_NONBLOCK );
         if (fd == -1)
         {
-            ok = FALSE;
-            break;
+            ok = (errno == EACCES || errno == EPERM) && exclude_card( wait, node, edid );
+            continue;
         }
         /* Opening an unowned card can grant master. Never keep such an fd. */
         if (!pdrmIsMaster( fd ))
@@ -249,7 +308,7 @@ static BOOL find_output( struct drm_wait *wait, const DEVMODEW *mode, const unsi
     return ok && wait->fd != -1;
 }
 
-static NTSTATUS wait_for_sequence( struct drm_wait *wait, const unsigned char *edid )
+static BOOL wait_for_sequence( struct drm_wait *wait, const unsigned char *edid )
 {
     struct drm_crtc_get_sequence seq = {.crtc_id = wait->output.crtc};
     struct pollfd fd = {.fd = wait->fd, .events = POLLIN};
@@ -260,10 +319,14 @@ static NTSTATUS wait_for_sequence( struct drm_wait *wait, const unsigned char *e
     int ret;
 
     /* Unlike drmCrtcGetSequence(), the ioctl also reports the active bit. */
-    if (ioctl( fd.fd, DRM_IOCTL_CRTC_GET_SEQUENCE, &seq ) || !seq.active) return STATUS_DEVICE_NOT_READY;
+    if (ioctl( fd.fd, DRM_IOCTL_CRTC_GET_SEQUENCE, &seq ) || !seq.active) return FALSE;
     if (pdrmCrtcQueueSequence( fd.fd, seq.crtc_id, DRM_CRTC_SEQUENCE_RELATIVE | DRM_CRTC_SEQUENCE_NEXT_ON_MISS,
-                               1, &target, ++wait->cookie ) || target <= seq.sequence)
-        return STATUS_DEVICE_NOT_READY;
+                               1, &target, ++wait->cookie ))
+    {
+        if (errno == ENOTTY || errno == EOPNOTSUPP || errno == ENOSYS) wait->probe_status = STATUS_DEVICE_NOT_READY;
+        return FALSE;
+    }
+    if (target <= seq.sequence) return FALSE;
 
     while ((elapsed = NtGetTickCount() - start) < 500)
     {
@@ -285,9 +348,9 @@ static NTSTATUS wait_for_sequence( struct drm_wait *wait, const unsigned char *e
         /* Blob IDs can be recycled across a disconnect and reconnect. */
         if (wait->edid_len && match_edid( wait, fd.fd, output.edid_blob, edid ) != 1) break;
         TRACE( "CRTC %u reached sequence %s.\n", seq.crtc_id, wine_dbgstr_longlong(event.sequence) );
-        return STATUS_SUCCESS;
+        return TRUE;
     }
-    return STATUS_DEVICE_NOT_READY;
+    return FALSE;
 }
 
 NTSTATUS wait_for_drm_vblank( const char *connector, const unsigned char *edid, unsigned int edid_len,
@@ -326,26 +389,24 @@ NTSTATUS wait_for_drm_vblank( const char *connector, const unsigned char *edid, 
         strcpy( wait->name, connector );
         wait->edid_len = edid_len;
     }
-    else if (wait->status && NtGetTickCount() - wait->failed_at < 1000) return wait->status;
+    else if (wait->probe_status && NtGetTickCount() - wait->failed_at < 1000) return wait->probe_status;
 
     if (wait->fd == -1)
     {
-        wait->status = STATUS_NOT_SUPPORTED;
+        wait->probe_status = STATUS_NOT_SUPPORTED;
         if (!find_output( wait, mode, edid )) goto failed;
+        wait->probe_status = STATUS_SUCCESS;
     }
-    else if (!edid_len && !matches_mode( &wait->output, mode ))
-    {
-        wait->status = STATUS_DEVICE_NOT_READY;
-        goto failed;
-    }
-    if (!(wait->status = wait_for_sequence( wait, edid ))) return STATUS_SUCCESS;
+    else if (!edid_len && !matches_mode( &wait->output, mode )) goto failed;
+    if (wait_for_sequence( wait, edid )) return STATUS_SUCCESS;
 
 failed:
     if (edid_len) memcpy( wait->edid, edid, edid_len );
     if (wait->fd != -1) close( wait->fd );
     wait->fd = -1;
-    wait->failed_at = NtGetTickCount();
-    return wait->status;
+    /* Throttle failed probes, not a timeout or reset of a working queue. */
+    if (wait->probe_status) wait->failed_at = NtGetTickCount();
+    return wait->probe_status ? wait->probe_status : STATUS_DEVICE_NOT_READY;
 }
 
 #else
