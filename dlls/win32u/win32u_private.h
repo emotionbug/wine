@@ -205,7 +205,7 @@ extern void reset_monitor_update_serial(void);
 extern void user_lock(void);
 extern void user_unlock(void);
 extern void user_check_not_lock(void);
-extern NTSTATUS wait_for_vertical_blank( const LUID *luid, UINT id );
+extern NTSTATUS wait_for_vertical_blank( const LUID *luid, UINT id, const char *driver_name );
 extern BOOL get_gpu_uuid_from_luid( const LUID *luid, GUID *uuid );
 extern BOOL get_gpu_info_from_uuid( const GUID *uuid, LUID *luid, UINT32 *node_mask, char *name );
 extern BOOL use_default_gamma_ramp(void);
@@ -214,6 +214,9 @@ extern BOOL get_global_gamma_ramp( void *data );
 extern BOOL set_global_gamma_ramp( void *data );
 
 /* d3dkmtc. */
+
+#define DISPLAY_DRIVER_NAME_LEN 64
+extern NTSTATUS d3dkmt_open_adapter( const LUID *luid, UINT source_id, const char *driver_name, D3DKMT_HANDLE *handle );
 
 struct gpu_info
 {

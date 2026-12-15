@@ -1,3 +1,48 @@
+#ifdef __APPLE__
+
+/* Only injected into the overlap run. Drop samples until the first KMT
+ * wait returns, then forward real Core Video callbacks unmodified. */
+#include <CoreVideo/CoreVideo.h>
+#include <dlfcn.h>
+#include <mach-o/dyld-interposing.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static CVDisplayLinkOutputCallback original;
+static const char *release_path;
+
+static CVReturn gated_callback(CVDisplayLinkRef link, const CVTimeStamp *now, const CVTimeStamp *output,
+                               CVOptionFlags flags, CVOptionFlags *out_flags, void *context)
+{
+    if (access(release_path, F_OK)) return kCVReturnSuccess;
+    return original(link, now, output, flags, out_flags, context);
+}
+
+static CVReturn set_callback(CVDisplayLinkRef link, CVDisplayLinkOutputCallback callback, void *context)
+{
+    static atomic_flag installed = ATOMIC_FLAG_INIT;
+    Dl_info info;
+
+    if (dladdr(callback, &info) && strstr(info.dli_fname, "winemac.so"))
+    {
+        fputs("winemac display link registration\n", stderr);
+        if (!atomic_flag_test_and_set(&installed))
+        {
+            if (!(release_path = getenv("VBLANK_RELEASE"))) abort();
+            original = callback;
+            callback = gated_callback;
+        }
+    }
+    return CVDisplayLinkSetOutputCallback(link, callback, context);
+}
+
+DYLD_INTERPOSE(set_callback, CVDisplayLinkSetOutputCallback);
+
+#else
+
 /* Compare the same public Win32 calls on Windows and both Wine builds. */
 #define COBJMACROS
 #include <windows.h>
@@ -132,11 +177,53 @@ struct wait_vblank
     UINT adapter, device, source;
 };
 
-static void video_source(const WCHAR *device_name)
+typedef LONG (WINAPI *wait_display_fn)(struct wait_vblank *);
+
+struct first_wait
+{
+    wait_display_fn wait;
+    struct wait_vblank request;
+    DWORD elapsed;
+};
+
+static DWORD WINAPI wait_and_release(void *arg)
+{
+    struct first_wait *first = arg;
+    DWORD start = GetTickCount(), status = first->wait(&first->request);
+    HANDLE file;
+
+    first->elapsed = GetTickCount() - start;
+    file = CreateFileA("vblank-release", GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) ExitProcess(2);
+    CloseHandle(file);
+    return status;
+}
+
+static void concurrent_waits(wait_display_fn wait, struct wait_vblank *request)
+{
+    struct first_wait first = {wait, *request};
+    HANDLE thread = CreateThread(NULL, 0, wait_and_release, &first, 0, NULL);
+    DWORD status, start, elapsed;
+    LONG second;
+
+    if (!thread) ExitProcess(2);
+    check("first wait pending", WaitForSingleObject(thread, 500) == WAIT_TIMEOUT);
+    start = GetTickCount();
+    second = wait(request);
+    elapsed = GetTickCount() - start;
+    if (WaitForSingleObject(thread, 5000) != WAIT_OBJECT_0 || !GetExitCodeThread(thread, &status))
+        ExitProcess(2);
+    CloseHandle(thread);
+    printf("KMT first: %#lx (%lu ms), second: %#lx (%lu ms)\n", status, first.elapsed, second, elapsed);
+    check("first waiter expires", status == 0xc00000a3 && first.elapsed >= 900);
+    check("overlapping waiter observes a callback", !second && elapsed >= 200);
+}
+
+static void video_source(const WCHAR *device_name, BOOL overlap)
 {
     HMODULE gdi = GetModuleHandleA("gdi32.dll");
     LONG (WINAPI *open_display)(struct open_adapter *) = (void *)GetProcAddress(gdi, "D3DKMTOpenAdapterFromGdiDisplayName");
-    LONG (WINAPI *wait_display)(struct wait_vblank *) = (void *)GetProcAddress(gdi, "D3DKMTWaitForVerticalBlankEvent");
+    wait_display_fn wait_display = (void *)GetProcAddress(gdi, "D3DKMTWaitForVerticalBlankEvent");
     LONG (WINAPI *close_display)(UINT *) = (void *)GetProcAddress(gdi, "D3DKMTCloseAdapter");
     DISPLAYCONFIG_SOURCE_DEVICE_NAME name = {{DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(name)}};
     struct open_adapter open = {0};
@@ -162,9 +249,13 @@ static void video_source(const WCHAR *device_name)
         wait.adapter = open.adapter;
         wait.device = 0;
         wait.source = open.source;
-        status = wait_display(&wait);
-        printf("KMT wait without device: %#lx\n", status);
-        check("KMT wait without device", !status);
+        if (overlap) concurrent_waits(wait_display, &wait);
+        else
+        {
+            status = wait_display(&wait);
+            printf("KMT wait without device: %#lx\n", status);
+            check("KMT wait without device", !status);
+        }
         wait.source = ~0u;
         status = wait_display(&wait);
         printf("KMT invalid source: %#lx\n", status);
@@ -174,7 +265,7 @@ static void video_source(const WCHAR *device_name)
     check("close output adapter", !close_display(&open.adapter));
 }
 
-static void vblank(void)
+static void vblank(BOOL overlap)
 {
     IDXGIFactory *factory;
     IDXGIAdapter *adapter;
@@ -204,7 +295,12 @@ static void vblank(void)
     }
     hr = IDXGIOutput_GetDesc(output, &desc);
     check("DXGI output on desktop", SUCCEEDED(hr) && desc.AttachedToDesktop);
-    if (SUCCEEDED(hr) && desc.AttachedToDesktop) video_source(desc.DeviceName);
+    if (SUCCEEDED(hr) && desc.AttachedToDesktop) video_source(desc.DeviceName, overlap);
+    if (overlap)
+    {
+        IDXGIOutput_Release(output);
+        return;
+    }
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&start);
     for (i = 0; i < 5; ++i)
@@ -273,12 +369,18 @@ int main(int argc, char **argv)
         puts("Expected Wine display driver is not loaded");
         return 2;
     }
-    edits(root);
-    rich_edit(root);
-    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
-    if (!capture(root)) return 2;
-    vblank();
+    if (!strcmp(argv[1], "overlap")) vblank(TRUE);
+    else
+    {
+        edits(root);
+        rich_edit(root);
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+        if (!capture(root)) return 2;
+        vblank(FALSE);
+    }
     DestroyWindow(root);
     printf("%d mismatches%s\n", failures, baseline ? " (baseline, informational)" : "");
     return failures && !baseline;
 }
+
+#endif

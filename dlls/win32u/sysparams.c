@@ -117,7 +117,7 @@ struct source
     char path[MAX_PATH];
     unsigned int id;        /* global GDI display index */
     unsigned int vidpn_id;  /* adapter-local source index */
-    char driver_name[64];
+    char driver_name[DISPLAY_DRIVER_NAME_LEN];
     struct gpu *gpu;
     HKEY key;
     UINT dpi;
@@ -3970,7 +3970,6 @@ static void monitor_get_interface_name( struct monitor *monitor, WCHAR *interfac
 static NTSTATUS d3dkmt_open_adapter_from_gdi_display_name( D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME *desc )
 {
     NTSTATUS status = STATUS_UNSUCCESSFUL;
-    D3DKMT_OPENADAPTERFROMLUID luid_desc;
     struct source *source;
     UNICODE_STRING name;
 
@@ -3980,12 +3979,10 @@ static NTSTATUS d3dkmt_open_adapter_from_gdi_display_name( D3DKMT_OPENADAPTERFRO
     if (!name.Length) return STATUS_UNSUCCESSFUL;
     if (!(source = find_source( &name ))) return STATUS_UNSUCCESSFUL;
 
-    luid_desc.AdapterLuid = source->gpu->luid;
     if ((source->state_flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) &&
-        !(status = NtGdiDdDDIOpenAdapterFromLuid( &luid_desc )))
+        !(status = d3dkmt_open_adapter( &source->gpu->luid, source->vidpn_id, source->driver_name, &desc->hAdapter )))
     {
-        desc->hAdapter = luid_desc.hAdapter;
-        desc->AdapterLuid = luid_desc.AdapterLuid;
+        desc->AdapterLuid = source->gpu->luid;
         desc->VidPnSourceId = source->vidpn_id;
     }
 
@@ -8215,7 +8212,7 @@ done:
     return status;
 }
 
-NTSTATUS wait_for_vertical_blank( const LUID *luid, UINT id )
+NTSTATUS wait_for_vertical_blank( const LUID *luid, UINT id, const char *driver_name )
 {
     struct source *source;
     UINT64 serial;
@@ -8227,7 +8224,9 @@ NTSTATUS wait_for_vertical_blank( const LUID *luid, UINT id )
         unlock_display_devices();
         return STATUS_INVALID_PARAMETER;
     }
-    if (!(source->state_flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || is_detached_mode( &source->current ))
+    /* Re-enumeration can assign the same VidPN index to another output. */
+    if ((*driver_name && strcmp( driver_name, source->driver_name )) ||
+        !(source->state_flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || is_detached_mode( &source->current ))
     {
         unlock_display_devices();
         return STATUS_DEVICE_NOT_READY;

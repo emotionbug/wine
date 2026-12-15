@@ -28,7 +28,7 @@
 
 #include <CoreVideo/CoreVideo.h>
 #include <dispatch/dispatch.h>
-#include <sys/time.h>
+#include <pthread.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(display);
 WINE_DECLARE_DEBUG_CHANNEL(vblank);
@@ -918,7 +918,7 @@ struct display_link
     pthread_cond_t cond;
     uint64_t host_time;
     unsigned int waiters;
-    bool idle;
+    bool idle, retired;
     NTSTATUS status;
 };
 
@@ -969,7 +969,7 @@ static void check_display_link(void *arg)
     struct display_link *clock = arg;
 
     pthread_mutex_lock(&display_links_mutex);
-    if (clock->waiters || (!clock->idle && !clock->status))
+    if (clock->waiters || (!clock->idle && !clock->status && !clock->retired))
     {
         clock->idle = !clock->waiters;
         pthread_mutex_unlock(&display_links_mutex);
@@ -1024,8 +1024,8 @@ NTSTATUS macdrv_WaitForVerticalBlank(const char *name, const DEVMODEW *mode, UIN
 {
     uint64_t start = CVGetCurrentHostTime();
     struct display_link *clock;
-    struct timespec deadline;
-    struct timeval now;
+    LARGE_INTEGER now, freq;
+    LONGLONG deadline, remaining;
     unsigned long display;
     NTSTATUS status;
     char *end;
@@ -1033,13 +1033,12 @@ NTSTATUS macdrv_WaitForVerticalBlank(const char *name, const DEVMODEW *mode, UIN
     display = strtoul(name, &end, 16);
     if (!display || display > UINT32_MAX || *end) return STATUS_NOT_SUPPORTED;
 
-    gettimeofday(&now, NULL);
-    deadline.tv_sec = now.tv_sec + 1;
-    deadline.tv_nsec = now.tv_usec * 1000;
+    NtQueryPerformanceCounter(&now, &freq);
+    deadline = now.QuadPart + freq.QuadPart;
 
     pthread_mutex_lock(&display_links_mutex);
     LIST_FOR_EACH_ENTRY(clock, &display_links, struct display_link, entry)
-        if (clock->display == display && !clock->status) goto found;
+        if (clock->display == display && !clock->status && !clock->retired) goto found;
 
     if (!(clock = calloc(1, sizeof(*clock))) || pthread_cond_init(&clock->cond, NULL))
     {
@@ -1058,8 +1057,22 @@ found:
      * callback already in flight at entry must not satisfy this wait. */
     while (!clock->status && clock->host_time <= start)
     {
-        if (pthread_cond_timedwait(&clock->cond, &display_links_mutex, &deadline))
-            invalidate_display_link(clock, STATUS_DEVICE_NOT_READY);
+        struct timespec timeout;
+
+        NtQueryPerformanceCounter(&now, NULL);
+        if ((remaining = deadline - now.QuadPart) > 0)
+        {
+            timeout.tv_sec = remaining / freq.QuadPart;
+            timeout.tv_nsec = remaining % freq.QuadPart * NSEC_PER_SEC / freq.QuadPart;
+            if (!pthread_cond_timedwait_relative_np(&clock->cond, &display_links_mutex, &timeout)) continue;
+        }
+
+        /* Retire a stalled link for new callers, but let existing waiters
+         * reach their own deadlines. Don't queue duplicate starts while
+         * Core Video is still creating the link. */
+        if (clock->link) clock->retired = true;
+        status = clock->status ? clock->status : STATUS_DEVICE_NOT_READY;
+        goto done;
     }
     if (!clock->status)
     {
@@ -1073,6 +1086,7 @@ found:
     }
     status = clock->status;
     if (!status) TRACE_(vblank)("Display %lx reached host time %s.\n", display, wine_dbgstr_longlong(clock->host_time));
+done:
     clock->waiters--;
     pthread_mutex_unlock(&display_links_mutex);
     return status;

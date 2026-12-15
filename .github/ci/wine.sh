@@ -80,6 +80,15 @@ if [[ $SOURCE == candidate ]]; then
     count=$(grep -c "trace:vblank:.*$event" probe.log || :)
     echo "$count display events ($event)"
     [[ $count -ge 6 ]]
+    if [[ $driver == winemac.drv ]]; then
+        # Use a fresh process so the ordinary sequential callback checks are unchanged.
+        "$CC" -Wall -Werror -Wno-deprecated-declarations -dynamiclib -framework CoreVideo \
+            ../wine/.github/ci/probe.c -o gate.dylib
+        VBLANK_RELEASE="$PWD/vblank-release" DYLD_INSERT_LIBRARIES="$PWD/gate.dylib" \
+            WINEDEBUG=err+all,trace+vblank ./wine ../probe.exe overlap "$driver" 2>&1 | tee overlap.log
+        [[ $(grep -c 'winemac display link registration' overlap.log) == 1 ]]
+        [[ $(grep -c "trace:vblank:macdrv_WaitForVerticalBlank Display .* $event " overlap.log) == 1 ]]
+    fi
 fi
 if grep -F 'Wine cannot find the FreeType font library' wineboot.log probe.log; then
     exit 1
