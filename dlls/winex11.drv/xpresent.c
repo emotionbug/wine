@@ -28,6 +28,8 @@
 #include <errno.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
 #ifdef SONAME_LIBXCB_PRESENT
 #include <xcb/present.h>
 #endif
@@ -64,6 +66,8 @@ struct present_wait
     struct x11drv_vblank_target target;
     XID output;
     UINT64 display_serial;
+    NTSTATUS status;
+    BOOL ready, abandoned;
 #ifdef SONAME_LIBXCB_PRESENT
     xcb_connection_t *connection;
     xcb_window_t window;
@@ -74,7 +78,11 @@ struct present_wait
 };
 
 static pthread_key_t present_key;
-static BOOL use_drm, available;
+static pthread_mutex_t setup_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t setup_cond;
+static clockid_t setup_clock = CLOCK_REALTIME;
+static struct present_wait *pending;
+static BOOL have_key, initialized, use_drm, available;
 #ifdef SONAME_LIBXCB_PRESENT
 static int present_opcode;
 #endif
@@ -87,6 +95,32 @@ static void destroy_wait( void *arg )
 #endif
     if (wait->target.edid) XFree( wait->target.edid );
     free( wait );
+}
+
+static void release_wait( void *arg )
+{
+    struct present_wait *wait = arg;
+
+    pthread_mutex_lock( &setup_mutex );
+    if (pending == wait)
+    {
+        wait->abandoned = TRUE;
+        wait = NULL;
+    }
+    pthread_mutex_unlock( &setup_mutex );
+    if (wait) destroy_wait( wait );
+}
+
+static void init_key(void)
+{
+    pthread_condattr_t attr;
+
+    pthread_condattr_init( &attr );
+#if defined(_POSIX_CLOCK_SELECTION) && _POSIX_CLOCK_SELECTION >= 0
+    if (!pthread_condattr_setclock( &attr, CLOCK_MONOTONIC )) setup_clock = CLOCK_MONOTONIC;
+#endif
+    if (!pthread_cond_init( &setup_cond, &attr )) have_key = !pthread_key_create( &present_key, release_wait );
+    pthread_condattr_destroy( &attr );
 }
 
 static void init_present(void)
@@ -104,7 +138,7 @@ static void init_present(void)
         struct sockaddr_storage addr;
         socklen_t len = sizeof(addr);
         if (!getsockname( ConnectionNumber( gdi_display ), (struct sockaddr *)&addr, &len ) &&
-            addr.ss_family == AF_UNIX && !pthread_key_create( &present_key, destroy_wait ))
+            addr.ss_family == AF_UNIX)
             use_drm = available = TRUE;
 #endif
         return;
@@ -116,7 +150,6 @@ static void init_present(void)
 #define X(f) if (!(p##f = dlsym( handle, #f ))) goto failed;
     XCB_FUNCS
 #undef X
-    if (pthread_key_create( &present_key, destroy_wait )) goto failed;
     present_opcode = opcode;
     available = TRUE;
     return;
@@ -212,17 +245,93 @@ static BOOL wait_for_msc( struct present_wait *wait )
 }
 #endif
 
+/* Xlib queries and the XCB handshake can block before there is an event
+ * fd to poll. Keep at most one such request outstanding, even on retry.
+ * The worker never needs a pointer into the caller's stack or display cache. */
+static void *setup_output( void *arg )
+{
+    struct present_wait *wait = arg;
+    NTSTATUS status = STATUS_NOT_SUPPORTED;
+    BOOL abandoned;
+
+    if (!initialized) init_present();
+    if (available && xrandr_get_vblank_target( wait->output, use_drm, &wait->target ))
+    {
+        status = STATUS_SUCCESS;
+#ifdef SONAME_LIBXCB_PRESENT
+        if (!use_drm && !create_window( wait )) status = STATUS_DEVICE_NOT_READY;
+#endif
+    }
+
+    pthread_mutex_lock( &setup_mutex );
+    wait->status = status;
+    abandoned = wait->abandoned;
+    initialized = TRUE;
+    pending = NULL;
+    pthread_cond_broadcast( &setup_cond );
+    pthread_mutex_unlock( &setup_mutex );
+    if (abandoned) destroy_wait( wait );
+    return NULL;
+}
+
+static NTSTATUS prepare_output( struct present_wait *wait, XID output, UINT64 serial )
+{
+    NTSTATUS status = STATUS_PENDING;
+    struct timespec timeout;
+    pthread_t thread;
+
+    clock_gettime( setup_clock, &timeout );
+    timeout.tv_nsec += 250000000;
+    timeout.tv_sec += timeout.tv_nsec / 1000000000;
+    timeout.tv_nsec %= 1000000000;
+
+    pthread_mutex_lock( &setup_mutex );
+    for (;;)
+    {
+        /* A slow handshake can outlive the first call. Reuse its result,
+         * but always submit a fresh MSC request after setup completes. */
+        if (pending != wait && wait->output == output && wait->display_serial == serial)
+        {
+            status = wait->status;
+            break;
+        }
+        if (!pending)
+        {
+            if (initialized && !available)
+            {
+                status = STATUS_NOT_SUPPORTED;
+                break;
+            }
+            if (wait->target.edid) XFree( wait->target.edid );
+            memset( &wait->target, 0, sizeof(wait->target) );
+            wait->output = output;
+            wait->display_serial = serial;
+            if (pthread_create( &thread, NULL, setup_output, wait ))
+            {
+                status = STATUS_NO_MEMORY;
+                break;
+            }
+            pthread_detach( thread );
+            pending = wait;
+        }
+        if (pthread_cond_timedwait( &setup_cond, &setup_mutex, &timeout )) break;
+    }
+    pthread_mutex_unlock( &setup_mutex );
+    return status;
+}
+
 NTSTATUS X11DRV_WaitForVerticalBlank( const char *name, const DEVMODEW *mode, UINT64 serial )
 {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
-    struct present_wait *wait;
     struct x11drv_vblank_target *target;
+    struct present_wait *wait;
+    NTSTATUS status;
     char *end;
     XID output = strtoul( name, &end, 16 );
 
     if (!output || *end) return STATUS_NOT_SUPPORTED;
-    pthread_once( &once, init_present );
-    if (!available) return STATUS_NOT_SUPPORTED;
+    pthread_once( &once, init_key );
+    if (!have_key) return STATUS_NO_MEMORY;
     if (!(wait = pthread_getspecific( present_key )))
     {
         if (!(wait = calloc( 1, sizeof(*wait) ))) return STATUS_NO_MEMORY;
@@ -233,23 +342,23 @@ NTSTATUS X11DRV_WaitForVerticalBlank( const char *name, const DEVMODEW *mode, UI
         }
     }
 
-    target = &wait->target;
-    if (wait->output != output || wait->display_serial != serial)
+    if (!wait->ready || wait->output != output || wait->display_serial != serial)
     {
-        if (target->edid) XFree( target->edid );
-        memset( target, 0, sizeof(*target) );
-        wait->output = None;
-        if (!xrandr_get_vblank_target( output, use_drm, target )) return STATUS_NOT_SUPPORTED;
-#ifdef SONAME_LIBXCB_PRESENT
-        if (!use_drm && !create_window( wait )) goto failed;
-#endif
-        wait->output = output;
-        wait->display_serial = serial;
+        wait->ready = FALSE;
+        if ((status = prepare_output( wait, output, serial )))
+        {
+            if (status == STATUS_PENDING) return STATUS_DEVICE_NOT_READY;
+            if (!pthread_setspecific( present_key, NULL )) destroy_wait( wait );
+            return status;
+        }
+        wait->ready = TRUE;
     }
+
+    TRACE( "Waiting on output %lx.\n", output );
+    target = &wait->target;
     if (use_drm) return wait_for_drm_vblank( target->connector, target->edid, target->edid_len, mode, serial );
 #ifdef SONAME_LIBXCB_PRESENT
     if (wait_for_msc( wait )) return STATUS_SUCCESS;
-failed:
     /* Discard outstanding requests and their completions on a stalled clock. */
     if (!pthread_setspecific( present_key, NULL )) destroy_wait( wait );
 #endif
