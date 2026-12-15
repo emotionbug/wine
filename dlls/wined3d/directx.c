@@ -172,11 +172,12 @@ static HRESULT wined3d_output_init(struct wined3d_output *output, unsigned int o
     }
 
     output->ordinal = ordinal;
-    lstrcpyW(output->device_name, device_name);
+    lstrcpyW(output->original_device_name, device_name);
     output->adapter = adapter;
     output->screen_format = WINED3DFMT_UNKNOWN;
     output->kmt_adapter = open_adapter_desc.hAdapter;
     output->kmt_device = create_device_desc.hDevice;
+    output->adapter_luid = open_adapter_desc.AdapterLuid;
     output->vidpn_source_id = open_adapter_desc.VidPnSourceId;
 
     return WINED3D_OK;
@@ -1289,6 +1290,23 @@ static BOOL CALLBACK enum_monitor_proc(HMONITOR monitor, HDC hdc, RECT *rect, LP
     return TRUE;
 }
 
+/* A change of primary monitor can reassign GDI names while the output
+ * still refers to the same VidPN source on the display adapter. */
+bool wined3d_output_get_device_name(const struct wined3d_output *output, WCHAR *device_name)
+{
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME name;
+
+    name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    name.header.size = sizeof(name);
+    name.header.adapterId = output->adapter_luid;
+    name.header.id = output->vidpn_source_id;
+    if (DisplayConfigGetDeviceInfo(&name.header))
+        return false;
+
+    lstrcpyW(device_name, name.viewGdiDeviceName);
+    return true;
+}
+
 HRESULT CDECL wined3d_output_get_desc(const struct wined3d_output *output,
         struct wined3d_output_desc *desc)
 {
@@ -1296,8 +1314,10 @@ HRESULT CDECL wined3d_output_get_desc(const struct wined3d_output *output,
 
     memset(desc, 0, sizeof(*desc));
     desc->ordinal = output->ordinal;
-    lstrcpyW(desc->device_name, output->device_name);
-    EnumDisplayMonitors(NULL, NULL, enum_monitor_proc, (LPARAM)desc);
+    if (wined3d_output_get_device_name(output, desc->device_name))
+        EnumDisplayMonitors(NULL, NULL, enum_monitor_proc, (LPARAM)desc);
+    else
+        lstrcpyW(desc->device_name, output->original_device_name);
     return WINED3D_OK;
 }
 
@@ -1308,14 +1328,18 @@ static void wined3d_output_update_modes(struct wined3d_output *output, bool cach
 {
     struct wined3d_display_mode *wined3d_mode;
     DEVMODEW mode = {.dmSize = sizeof(mode)};
+    WCHAR device_name[CCHDEVICENAME];
     unsigned int i;
 
     if (output->modes_valid && cached)
         return;
 
     output->mode_count = 0;
+    output->modes_valid = false;
+    if (!wined3d_output_get_device_name(output, device_name))
+        return;
 
-    for (i = 0; EnumDisplaySettingsExW(output->device_name, i, &mode, 0); ++i)
+    for (i = 0; EnumDisplaySettingsExW(device_name, i, &mode, 0); ++i)
     {
         if (!wined3d_array_reserve((void **)&output->modes, &output->modes_size,
                 output->mode_count + 1, sizeof(*output->modes)))
@@ -1551,6 +1575,7 @@ struct wined3d_adapter * CDECL wined3d_output_get_adapter(const struct wined3d_o
 HRESULT CDECL wined3d_output_get_display_mode(const struct wined3d_output *output,
         struct wined3d_display_mode *mode, enum wined3d_display_rotation *rotation)
 {
+    WCHAR device_name[CCHDEVICENAME];
     DEVMODEW m;
 
     TRACE("output %p, display_mode %p, rotation %p.\n", output, mode, rotation);
@@ -1561,7 +1586,8 @@ HRESULT CDECL wined3d_output_get_display_mode(const struct wined3d_output *outpu
     memset(&m, 0, sizeof(m));
     m.dmSize = sizeof(m);
 
-    EnumDisplaySettingsExW(output->device_name, ENUM_CURRENT_SETTINGS, &m, 0);
+    if (wined3d_output_get_device_name(output, device_name))
+        EnumDisplaySettingsExW(device_name, ENUM_CURRENT_SETTINGS, &m, 0);
     mode->width = m.dmPelsWidth;
     mode->height = m.dmPelsHeight;
     mode->refresh_rate = DEFAULT_REFRESH_RATE;
@@ -1710,12 +1736,14 @@ HRESULT CDECL wined3d_restore_display_modes(struct wined3d *wined3d)
         adapter = wined3d->adapters[adapter_idx];
         for (output_idx = 0; output_idx < adapter->output_count; ++output_idx)
         {
-            output = &adapter->outputs[output_idx];
+            WCHAR device_name[CCHDEVICENAME];
 
-            if (!EnumDisplaySettingsExW(output->device_name, ENUM_CURRENT_SETTINGS, &current_mode, 0))
+            output = &adapter->outputs[output_idx];
+            if (!wined3d_output_get_device_name(output, device_name))
+                continue;
+            if (!EnumDisplaySettingsExW(device_name, ENUM_CURRENT_SETTINGS, &current_mode, 0))
             {
-                ERR("Failed to read the current display mode for %s.\n",
-                        wine_dbgstr_w(output->device_name));
+                ERR("Failed to read the current display mode for %s.\n", wine_dbgstr_w(device_name));
                 return WINED3DERR_NOTAVAILABLE;
             }
 
@@ -1731,6 +1759,7 @@ HRESULT CDECL wined3d_output_set_display_mode(struct wined3d_output *output,
 {
     enum wined3d_format_id new_format_id;
     const struct wined3d_format *format;
+    WCHAR device_name[CCHDEVICENAME];
     DEVMODEW new_mode, current_mode;
     LONG ret;
 
@@ -1760,8 +1789,11 @@ HRESULT CDECL wined3d_output_set_display_mode(struct wined3d_output *output,
     }
     new_format_id = mode->format_id;
 
+    if (!wined3d_output_get_device_name(output, device_name))
+        return WINED3DERR_NOTAVAILABLE;
+
     /* Only change the mode if necessary. */
-    if (!EnumDisplaySettingsW(output->device_name, ENUM_CURRENT_SETTINGS, &current_mode))
+    if (!EnumDisplaySettingsW(device_name, ENUM_CURRENT_SETTINGS, &current_mode))
     {
         ERR("Failed to get current display mode.\n");
     }
@@ -1772,7 +1804,7 @@ HRESULT CDECL wined3d_output_set_display_mode(struct wined3d_output *output,
         return WINED3D_OK;
     }
 
-    ret = ChangeDisplaySettingsExW(output->device_name, &new_mode, NULL, CDS_FULLSCREEN, NULL);
+    ret = ChangeDisplaySettingsExW(device_name, &new_mode, NULL, CDS_FULLSCREEN, NULL);
     if (ret != DISP_CHANGE_SUCCESSFUL)
     {
         if (new_mode.dmFields & DM_DISPLAYFREQUENCY)
@@ -1780,7 +1812,7 @@ HRESULT CDECL wined3d_output_set_display_mode(struct wined3d_output *output,
             WARN("ChangeDisplaySettingsExW failed, trying without the refresh rate.\n");
             new_mode.dmFields &= ~DM_DISPLAYFREQUENCY;
             new_mode.dmDisplayFrequency = 0;
-            ret = ChangeDisplaySettingsExW(output->device_name, &new_mode, NULL, CDS_FULLSCREEN, NULL);
+            ret = ChangeDisplaySettingsExW(device_name, &new_mode, NULL, CDS_FULLSCREEN, NULL);
         }
         if (ret != DISP_CHANGE_SUCCESSFUL)
             return WINED3DERR_NOTAVAILABLE;
@@ -1794,11 +1826,15 @@ HRESULT CDECL wined3d_output_set_display_mode(struct wined3d_output *output,
 
 HRESULT CDECL wined3d_output_set_gamma_ramp(struct wined3d_output *output, const struct wined3d_gamma_ramp *ramp)
 {
+    WCHAR device_name[CCHDEVICENAME];
     HDC dc;
 
     TRACE("output %p, ramp %p.\n", output, ramp);
 
-    dc = CreateDCW(output->device_name, NULL, NULL, NULL);
+    if (!wined3d_output_get_device_name(output, device_name))
+        return WINED3DERR_NOTAVAILABLE;
+
+    dc = CreateDCW(device_name, NULL, NULL, NULL);
     SetDeviceGammaRamp(dc, (void *)ramp);
     DeleteDC(dc);
 
@@ -1807,11 +1843,15 @@ HRESULT CDECL wined3d_output_set_gamma_ramp(struct wined3d_output *output, const
 
 HRESULT wined3d_output_get_gamma_ramp(struct wined3d_output *output, struct wined3d_gamma_ramp *ramp)
 {
+    WCHAR device_name[CCHDEVICENAME];
     HDC dc;
 
     TRACE("output %p, ramp %p.\n", output, ramp);
 
-    dc = CreateDCW(output->device_name, NULL, NULL, NULL);
+    if (!wined3d_output_get_device_name(output, device_name))
+        return WINED3DERR_NOTAVAILABLE;
+
+    dc = CreateDCW(device_name, NULL, NULL, NULL);
     GetDeviceGammaRamp(dc, ramp);
     DeleteDC(dc);
 
