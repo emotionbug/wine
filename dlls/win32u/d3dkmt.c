@@ -179,8 +179,6 @@ struct d3dkmt_adapter
     struct d3dkmt_object obj;
     struct vulkan_physical_device *physical_device;
     LUID luid;
-    UINT source_id;
-    char driver_name[DISPLAY_DRIVER_NAME_LEN];
 };
 
 struct d3dkmt_device
@@ -473,6 +471,19 @@ static void d3dkmt_object_free( struct d3dkmt_object *object )
 static void d3dkmt_adapter_free( struct d3dkmt_adapter *adapter )
 {
     if (adapter) d3dkmt_object_free( &adapter->obj );
+}
+
+static NTSTATUS d3dkmt_adapter_alloc( const LUID *luid, struct d3dkmt_adapter **ret )
+{
+    struct d3dkmt_adapter *adapter;
+    NTSTATUS status;
+
+    if ((status = d3dkmt_object_alloc( sizeof(*adapter), D3DKMT_ADAPTER, (void **)&adapter ))) goto done;
+    adapter->luid = *luid;
+    if ((status = alloc_object_handle( &adapter->obj ))) d3dkmt_adapter_free( adapter );
+done:
+    *ret = status ? NULL : adapter;
+    return status;
 }
 
 static struct d3dkmt_adapter *get_d3dkmt_adapter( D3DKMT_HANDLE handle )
@@ -925,32 +936,23 @@ static struct vulkan_physical_device *get_vulkan_physical_device( struct vulkan_
     return NULL;
 }
 
-NTSTATUS d3dkmt_open_adapter( const LUID *luid, UINT source_id, const char *driver_name, D3DKMT_HANDLE *handle )
-{
-    struct vulkan_instance *instance;
-    struct d3dkmt_adapter *adapter;
-    NTSTATUS status;
-
-    if ((status = d3dkmt_object_alloc( sizeof(*adapter), D3DKMT_ADAPTER, (void **)&adapter ))) return status;
-    adapter->luid = *luid;
-    adapter->source_id = source_id;
-    if (driver_name) strcpy( adapter->driver_name, driver_name );
-
-    if (!(instance = get_d3dkmt_vulkan_instance())) WARN( "Vulkan is unavailable.\n" );
-    else adapter->physical_device = get_vulkan_physical_device( instance, &adapter->luid );
-    if (!adapter->physical_device) WARN( "Failed to find Vulkan physical device\n" );
-
-    if ((status = alloc_object_handle( &adapter->obj ))) d3dkmt_adapter_free( adapter );
-    else *handle = adapter->obj.local;
-    return status;
-}
-
 /******************************************************************************
  *           NtGdiDdDDIOpenAdapterFromLuid    (win32u.@)
  */
 NTSTATUS WINAPI NtGdiDdDDIOpenAdapterFromLuid( D3DKMT_OPENADAPTERFROMLUID *desc )
 {
-    return d3dkmt_open_adapter( &desc->AdapterLuid, 0, NULL, &desc->hAdapter );
+    struct vulkan_instance *instance;
+    struct d3dkmt_adapter *adapter;
+    NTSTATUS status;
+
+    if ((status = d3dkmt_adapter_alloc( &desc->AdapterLuid, &adapter ))) return status;
+
+    if (!(instance = get_d3dkmt_vulkan_instance())) WARN( "Vulkan is unavailable.\n" );
+    else adapter->physical_device = get_vulkan_physical_device( instance, &desc->AdapterLuid );
+    if (!adapter->physical_device) WARN( "Failed to find Vulkan physical device\n" );
+
+    desc->hAdapter = adapter->obj.local;
+    return STATUS_SUCCESS;
 }
 
 /******************************************************************************
@@ -1312,10 +1314,7 @@ NTSTATUS WINAPI NtGdiDdDDICheckVidPnExclusiveOwnership( const D3DKMT_CHECKVIDPNE
 NTSTATUS WINAPI NtGdiDdDDIWaitForVerticalBlankEvent( const D3DKMT_WAITFORVERTICALBLANKEVENT *desc )
 {
     D3DKMT_WAITFORVERTICALBLANKEVENT wait;
-    char driver_name[DISPLAY_DRIVER_NAME_LEN];
-    struct d3dkmt_adapter *adapter;
-    struct d3dkmt_object *obj;
-    const LUID *device;
+    const LUID *adapter, *device;
     LUID luid;
 
     if (!desc) return STATUS_INVALID_PARAMETER;
@@ -1323,22 +1322,16 @@ NTSTATUS WINAPI NtGdiDdDDIWaitForVerticalBlankEvent( const D3DKMT_WAITFORVERTICA
     TRACE( "adapter %#x, device %#x, source %u\n", wait.hAdapter, wait.hDevice, wait.VidPnSourceId );
 
     pthread_mutex_lock( &d3dkmt_lock );
-    if (!(obj = get_d3dkmt_object_locked( wait.hAdapter, D3DKMT_ADAPTER ))) goto invalid;
-    adapter = CONTAINING_RECORD( obj, struct d3dkmt_adapter, obj );
-    luid = adapter->luid;
-    if (wait.hDevice && (!(device = get_device_luid( wait.hDevice )) || memcmp( &luid, device, sizeof(luid) )))
-        goto invalid;
-    /* A GDI open identifies only the returned source. Other sources on
-     * the adapter can still be selected explicitly by the caller. */
-    if (wait.VidPnSourceId == adapter->source_id) strcpy( driver_name, adapter->driver_name );
-    else driver_name[0] = 0;
+    if (!(adapter = get_adapter_luid( wait.hAdapter )) ||
+        (wait.hDevice && (!(device = get_device_luid( wait.hDevice )) || memcmp( adapter, device, sizeof(luid) ))))
+    {
+        pthread_mutex_unlock( &d3dkmt_lock );
+        return STATUS_INVALID_PARAMETER;
+    }
+    luid = *adapter;
     pthread_mutex_unlock( &d3dkmt_lock );
 
-    return wait_for_vertical_blank( &luid, wait.VidPnSourceId, driver_name );
-
-invalid:
-    pthread_mutex_unlock( &d3dkmt_lock );
-    return STATUS_INVALID_PARAMETER;
+    return wait_for_vertical_blank( &luid, wait.VidPnSourceId );
 }
 
 struct vk_physdev_info
