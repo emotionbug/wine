@@ -603,7 +603,10 @@ static struct wined3d_output * wined3d_get_output_from_window(const struct wined
         adapter = wined3d->adapters[adapter_idx];
         for (output_idx = 0; output_idx < adapter->output_count; ++output_idx)
         {
-            if (!lstrcmpiW(adapter->outputs[output_idx].device_name, monitor_info.szDevice))
+            WCHAR device_name[CCHDEVICENAME];
+
+            if (wined3d_output_get_device_name(&adapter->outputs[output_idx], device_name)
+                    && !lstrcmpiW(device_name, monitor_info.szDevice))
                 return &adapter->outputs[output_idx];
         }
     }

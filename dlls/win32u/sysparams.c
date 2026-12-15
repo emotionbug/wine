@@ -2917,6 +2917,19 @@ static UINT update_display_devices( struct device_manager_ctx *ctx )
 static void commit_display_devices( struct device_manager_ctx *ctx )
 {
     struct gpu_info *gpu, *next;
+    struct source *source;
+
+    /* Source keys survive topology changes. Terminate each monitor list
+     * before a stale clone path can resolve to another source's monitor. */
+    LIST_FOR_EACH_ENTRY( source, &sources, struct source, entry )
+    {
+        WCHAR nameW[32];
+        char name[32];
+
+        snprintf( name, sizeof(name), "MonitorID%u", source->monitor_count );
+        asciiz_to_unicode( nameW, name );
+        reg_delete_value( source->key, nameW );
+    }
 
     LIST_FOR_EACH_ENTRY_SAFE( gpu, next, &ctx->vulkan_gpus, struct gpu_info, entry )
     {
@@ -8245,6 +8258,8 @@ done:
 NTSTATUS wait_for_vertical_blank( const LUID *luid, UINT id )
 {
     struct source *source;
+    char name[sizeof(source->driver_name)];
+    DEVMODEW mode;
     UINT64 serial;
     NTSTATUS status;
 
@@ -8266,13 +8281,14 @@ NTSTATUS wait_for_vertical_blank( const LUID *luid, UINT id )
         return STATUS_NOT_SUPPORTED;
     }
 
-    /* The display driver may need to service a mode change while we wait. */
-    source_acquire( source );
+    /* A mode change can replace the source, and the waiting thread may
+     * exit in the driver without releasing a reference. */
+    strcpy( name, source->driver_name );
+    mode = source->physical;
     serial = monitor_update_serial;
     unlock_display_devices();
 
-    status = user_driver->pWaitForVerticalBlank( source->driver_name, &source->physical, serial );
-    source_release( source );
+    status = user_driver->pWaitForVerticalBlank( name, &mode, serial );
     if (!status && serial != get_monitor_update_serial()) return STATUS_DEVICE_NOT_READY;
     return status;
 }

@@ -2581,12 +2581,13 @@ struct wined3d_adapter_ops
 struct wined3d_output
 {
     unsigned int ordinal;
-    WCHAR device_name[CCHDEVICENAME];
+    WCHAR original_device_name[CCHDEVICENAME];
     struct wined3d_adapter *adapter;
     enum wined3d_format_id screen_format;
 
     D3DKMT_HANDLE kmt_adapter;
     D3DKMT_HANDLE kmt_device;
+    LUID adapter_luid;
     D3DDDI_VIDEO_PRESENT_SOURCE_ID vidpn_source_id;
 
     struct wined3d_display_mode *modes;
@@ -2594,6 +2595,7 @@ struct wined3d_output
     bool modes_valid;
 };
 
+bool wined3d_output_get_device_name(const struct wined3d_output *output, WCHAR *device_name);
 HRESULT wined3d_output_get_gamma_ramp(struct wined3d_output *output, struct wined3d_gamma_ramp *ramp);
 
 #ifdef _WIN64

@@ -16219,7 +16219,67 @@ fi
                 ac_fn_c_check_header_compile "$LINENO" "xcb/present.h" "ac_cv_header_xcb_present_h" "$ac_includes_default"
 if test "x$ac_cv_header_xcb_present_h" = xyes
 then :
-  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for -lxcb-present" >&5
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for -lxcb-randr" >&5
+printf %s "checking for -lxcb-randr... " >&6; }
+if test ${ac_cv_lib_soname_xcb_randr+y}
+then :
+  printf %s "(cached) " >&6
+else case e in #(
+  e) ac_check_soname_save_LIBS=$LIBS
+LIBS="-lxcb-randr $X_LIBS $LIBS"
+  cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+
+/* Override any GCC internal prototype to avoid an error.
+   Use char because int might match the return type of a GCC
+   builtin and then its argument prototype would still apply.
+   The 'extern "C"' is for builds by C++ compilers;
+   although this is not generally supported in C code supporting it here
+   has little cost and some practical benefit (sr 110532).  */
+#ifdef __cplusplus
+extern "C"
+#endif
+char xcb_randr_select_input (void);
+int
+main (void)
+{
+return xcb_randr_select_input ();
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_link "$LINENO"
+then :
+  case "$LIBEXT" in
+    dll) ac_cv_lib_soname_xcb_randr=`$ac_cv_path_LDD conftest.exe | grep "xcb-randr" | sed -e "s/dll.*/dll/"';2,$d'` ;;
+    dylib) ac_cv_lib_soname_xcb_randr=`$OTOOL -L conftest$ac_exeext | grep "libxcb-randr\\.[0-9A-Za-z.]*dylib" | sed -e "s/^.*\/\(libxcb-randr\.[0-9A-Za-z.]*dylib\).*$/\1/"';2,$d'` ;;
+    *) ac_cv_lib_soname_xcb_randr=`$READELF -d conftest$ac_exeext | grep "NEEDED.*libxcb-randr\\.$LIBEXT" | sed -e "s/^.*\\[\\(libxcb-randr\\.$LIBEXT[^	 ]*\\)\\].*$/\1/"';2,$d'`
+       if ${ac_cv_lib_soname_xcb_randr:+false} :
+then :
+  ac_cv_lib_soname_xcb_randr=`$LDD conftest$ac_exeext | grep "libxcb-randr\\.$LIBEXT" | sed -e "s/^.*\(libxcb-randr\.$LIBEXT[^	 ]*\).*$/\1/"';2,$d'`
+fi ;;
+  esac
+else case e in #(
+  e) ac_cv_lib_soname_xcb_randr= ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam \
+    conftest$ac_exeext conftest.$ac_ext
+  LIBS=$ac_check_soname_save_LIBS ;;
+esac
+fi
+if ${ac_cv_lib_soname_xcb_randr:+false} :
+then :
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: not found" >&5
+printf '%s\n' "not found" >&6; }
+
+else case e in #(
+  e) { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_cv_lib_soname_xcb_randr" >&5
+printf '%s\n' "$ac_cv_lib_soname_xcb_randr" >&6; }
+
+printf '%s\n' "#define SONAME_LIBXCB_RANDR \"$ac_cv_lib_soname_xcb_randr\"" >>confdefs.h
+
+       { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for -lxcb-present" >&5
 printf %s "checking for -lxcb-present... " >&6; }
 if test ${ac_cv_lib_soname_xcb_present+y}
 then :
@@ -16281,15 +16341,17 @@ printf '%s\n' "#define SONAME_LIBXCB_PRESENT \"$ac_cv_lib_soname_xcb_present\"" 
 
         ;;
 esac
+fi ;;
+esac
 fi
 fi
 
         if test "x$ac_cv_lib_soname_xcb_present" = "x"
 then :
   case "x$with_xpresent" in
-  x)   as_fn_append wine_notices "|libxcb-present ${notice_platform}development files not found, X Present won't be supported." ;;
+  x)   as_fn_append wine_notices "|libxcb-present or libxcb-randr ${notice_platform}development files not found, X Present won't be supported." ;;
   xno) ;;
-  *)   as_fn_error $? "libxcb-present ${notice_platform}development files not found, X Present won't be supported.
+  *)   as_fn_error $? "libxcb-present or libxcb-randr ${notice_platform}development files not found, X Present won't be supported.
 This is an error since --with-xpresent was requested." "$LINENO" 5 ;;
 esac
 

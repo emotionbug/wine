@@ -1389,9 +1389,10 @@ then
 
         dnl *** Check for X Present extension
         AC_CHECK_HEADER([xcb/present.h],
-                        [WINE_CHECK_SONAME(xcb-present,xcb_present_notify_msc,,,[$X_LIBS])])
+            [WINE_CHECK_SONAME(xcb-randr,xcb_randr_select_input,
+                [WINE_CHECK_SONAME(xcb-present,xcb_present_notify_msc,,,[$X_LIBS])],,[$X_LIBS])])
         WINE_NOTICE_WITH(xpresent,[test "x$ac_cv_lib_soname_xcb_present" = "x"],
-                         [libxcb-present ${notice_platform}development files not found, X Present won't be supported.])
+                         [libxcb-present or libxcb-randr ${notice_platform}development files not found, X Present won't be supported.])
 
         dnl *** Check for Xfixes extension
         if test "$ac_cv_header_X11_extensions_Xfixes_h" = "yes"

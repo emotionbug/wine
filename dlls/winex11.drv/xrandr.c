@@ -403,7 +403,7 @@ static struct current_mode
     DEVMODEW mode;
 } *current_modes;
 static int current_mode_count;
-static BOOL has_xrandr14;
+int xrandr14_event_base;
 
 static pthread_mutex_t xrandr_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -532,23 +532,27 @@ static void get_screen_size( XRRScreenResources *resources, unsigned int *width,
     }
 }
 
-static unsigned int get_edid( RROutput output, unsigned char **prop )
+static BOOL get_edid( RROutput output, unsigned char **prop, unsigned int *length )
 {
     int result, actual_format;
     unsigned long bytes_after, len;
     Atom actual_type;
 
-    result = pXRRGetOutputProperty( gdi_display, output, x11drv_atom(EDID), 0, 128, FALSE, FALSE,
+    /* RandR counts 32-bit units. The base block can have up to 255 extensions. */
+    result = pXRRGetOutputProperty( gdi_display, output, x11drv_atom(EDID), 0, 256 * 128 / 4, FALSE, FALSE,
                                     AnyPropertyType, &actual_type, &actual_format, &len,
                                     &bytes_after, prop );
 
-    if (result != Success)
+    if (result != Success || bytes_after || (len && (actual_type != XA_INTEGER || actual_format != 8)))
     {
         WARN("Could not retrieve EDID property for output %#lx.\n", output);
+        if (result == Success) XFree( *prop );
         *prop = NULL;
-        return 0;
+        *length = 0;
+        return FALSE;
     }
-    return len;
+    *length = len;
+    return TRUE;
 }
 
 static void set_screen_size( int width, int height )
@@ -700,7 +704,9 @@ BOOL xrandr_get_vblank_target( XID output, BOOL drm, struct x11drv_vblank_target
     BOOL ret = FALSE;
     int i;
 
-    if (!has_xrandr14 || !(resources = xrandr_get_screen_resources())) return FALSE;
+    if (!(resources = xrandr_get_screen_resources())) return FALSE;
+    /* A hotplug can destroy an output or CRTC after the resource snapshot. */
+    X11DRV_expect_error( gdi_display, XRandRErrorHandler, NULL );
     for (i = 0; i < resources->noutput; i++) if (resources->outputs[i] == output) break;
     if (i == resources->noutput) goto done;
     if (!(info = pXRRGetOutputInfo( gdi_display, resources, output ))) goto done;
@@ -715,7 +721,7 @@ BOOL xrandr_get_vblank_target( XID output, BOOL drm, struct x11drv_vblank_target
             memcpy( target->connector, info->name, info->nameLen );
             target->connector[info->nameLen] = 0;
         }
-        target->edid_len = get_edid( output, &target->edid );
+        if (!get_edid( output, &target->edid, &target->edid_len )) goto done;
     }
     else
     {
@@ -739,6 +745,7 @@ BOOL xrandr_get_vblank_target( XID output, BOOL drm, struct x11drv_vblank_target
     }
     ret = TRUE;
 done:
+    if (X11DRV_check_error()) ret = FALSE;
     if (crtc) pXRRFreeCrtcInfo( crtc );
     if (info) pXRRFreeOutputInfo( info );
     pXRRFreeScreenResources( resources );
@@ -1162,7 +1169,7 @@ static BOOL xrandr14_get_monitors( ULONG_PTR adapter_id, struct gdi_monitor **ne
     /* Inactive but attached monitor, no need to check for mirrored/replica monitors */
     if (!output_info->crtc || !crtc_info->mode)
     {
-        monitors[monitor_count].edid_len = get_edid( adapter_id, &monitors[monitor_count].edid );
+        get_edid( adapter_id, &monitors[monitor_count].edid, &monitors[monitor_count].edid_len );
         monitor_count = 1;
     }
     /* Active monitors, need to find other monitors with the same coordinates as mirrored */
@@ -1212,8 +1219,8 @@ static BOOL xrandr14_get_monitors( ULONG_PTR adapter_id, struct gdi_monitor **ne
                     if (is_crtc_primary( primary_rect, crtc_info ))
                         primary_index = monitor_count;
 
-                    monitors[monitor_count].edid_len = get_edid( screen_resources->outputs[i],
-                                                                 &monitors[monitor_count].edid );
+                    get_edid( screen_resources->outputs[i], &monitors[monitor_count].edid,
+                              &monitors[monitor_count].edid_len );
                     monitor_count++;
                 }
 
@@ -1794,7 +1801,7 @@ void X11DRV_XRandR_Init(void)
         display_handler.free_monitors = xrandr14_free_monitors;
         display_handler.register_event_handlers = xrandr14_register_event_handlers;
         X11DRV_DisplayDevices_SetHandler( &display_handler );
-        has_xrandr14 = TRUE;
+        xrandr14_event_base = event_base;
 
         if (is_broken_driver())
             return;

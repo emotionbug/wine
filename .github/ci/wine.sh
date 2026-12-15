@@ -86,6 +86,11 @@ if [[ $SOURCE == candidate ]]; then
     [[ $count -ge 6 ]]
     if [[ $driver == winemac.drv ]]; then
         # Use a fresh process so the ordinary sequential callback checks are unchanged.
+        VBLANK_READY="$PWD/vblank-ready" VBLANK_STOPPED="$PWD/vblank-stopped" \
+            VBLANK_RELEASE="$PWD/vblank-release" DYLD_INSERT_LIBRARIES="$PWD/gate.dylib" \
+            WINEDEBUG=err+all,trace+vblank ./wine ../probe.exe terminate "$driver" 2>&1 | tee terminate.log
+        [[ $(grep -c 'winemac display link registration' terminate.log) == 2 ]]
+        [[ $(grep -c "trace:vblank:macdrv_WaitForVerticalBlank Display .* $event " terminate.log) == 1 ]]
         VBLANK_RELEASE="$PWD/vblank-release" DYLD_INSERT_LIBRARIES="$PWD/gate.dylib" \
             WINEDEBUG=err+all,trace+vblank ./wine ../probe.exe overlap "$driver" 2>&1 | tee overlap.log
         [[ $(grep -c 'winemac display link registration' overlap.log) == 1 ]]

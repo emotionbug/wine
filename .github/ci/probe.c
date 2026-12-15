@@ -1,7 +1,6 @@
 #ifdef __APPLE__
 
-/* Only injected into the overlap run. Drop samples until the first KMT
- * wait returns, then forward real Core Video callbacks unmodified. */
+/* Gate the first link only. Later links receive real samples unmodified. */
 #include <CoreVideo/CoreVideo.h>
 #include <dlfcn.h>
 #include <stdatomic.h>
@@ -12,10 +11,28 @@
 
 static CVDisplayLinkOutputCallback original;
 static const char *release_path;
+static const char *ready_path, *stopped_path;
+static CVDisplayLinkRef gated_link;
+
+static void mark(const char *path)
+{
+    FILE *file = fopen(path, "w");
+    if (!file) abort();
+    fclose(file);
+}
+
+static CVReturn stop_link(CVDisplayLinkRef link)
+{
+    CVReturn ret = CVDisplayLinkStop(link);
+    if (!ret && link == gated_link && stopped_path) mark(stopped_path);
+    return ret;
+}
 
 static CVReturn gated_callback(CVDisplayLinkRef link, const CVTimeStamp *now, const CVTimeStamp *output,
                                CVOptionFlags flags, CVOptionFlags *out_flags, void *context)
 {
+    static atomic_flag ready = ATOMIC_FLAG_INIT;
+    if (ready_path && !atomic_flag_test_and_set(&ready)) mark(ready_path);
     if (access(release_path, F_OK)) return kCVReturnSuccess;
     return original(link, now, output, flags, out_flags, context);
 }
@@ -31,6 +48,9 @@ static CVReturn set_callback(CVDisplayLinkRef link, CVDisplayLinkOutputCallback 
         if (!atomic_flag_test_and_set(&installed))
         {
             if (!(release_path = getenv("VBLANK_RELEASE"))) abort();
+            ready_path = getenv("VBLANK_READY");
+            stopped_path = getenv("VBLANK_STOPPED");
+            gated_link = link;
             original = callback;
             callback = gated_callback;
         }
@@ -46,6 +66,12 @@ static const struct
     __typeof__(&CVDisplayLinkSetOutputCallback) replacement, original;
 } callbacks = {set_callback, CVDisplayLinkSetOutputCallback};
 
+__attribute__((used, section("__DATA,__interpose")))
+static const struct
+{
+    __typeof__(&CVDisplayLinkStop) replacement, original;
+} stops = {stop_link, CVDisplayLinkStop};
+
 #else
 
 /* Compare the same public Win32 calls on Windows and both Wine builds. */
@@ -56,7 +82,7 @@ static const struct
 #include <dxgi.h>
 #include <stdio.h>
 
-static int failures, baseline, native;
+static int failures, baseline, native, terminate;
 
 static void check(const char *name, int passed)
 {
@@ -224,6 +250,38 @@ static void concurrent_waits(wait_display_fn wait, struct wait_vblank *request)
     check("overlapping waiter observes a callback", !second && elapsed >= 200);
 }
 
+static void wait_for_marker(const char *name, DWORD timeout)
+{
+    DWORD start = GetTickCount();
+
+    while (GetFileAttributesA(name) == INVALID_FILE_ATTRIBUTES)
+    {
+        if (GetTickCount() - start >= timeout)
+        {
+            printf("FAIL timed out waiting for %s\n", name);
+            ExitProcess(2);
+        }
+        Sleep(10);
+    }
+}
+
+static void terminate_waiter(wait_display_fn wait, struct wait_vblank *request)
+{
+    struct first_wait first = {wait, *request};
+    HANDLE thread = CreateThread(NULL, 0, wait_and_release, &first, 0, NULL);
+    DWORD status;
+
+    if (!thread) ExitProcess(2);
+    wait_for_marker("vblank-ready", 5000);
+    if (WaitForSingleObject(thread, 50) != WAIT_TIMEOUT || !TerminateThread(thread, 42)
+            || WaitForSingleObject(thread, 5000) != WAIT_OBJECT_0 || !GetExitCodeThread(thread, &status))
+        ExitProcess(2);
+    CloseHandle(thread);
+    check("terminated a pending waiter", status == 42);
+    wait_for_marker("vblank-stopped", 5000);
+    check("new display link after waiter termination", !wait(request));
+}
+
 static void video_source(const WCHAR *device_name, BOOL overlap)
 {
     HMODULE gdi = GetModuleHandleA("gdi32.dll");
@@ -254,7 +312,8 @@ static void video_source(const WCHAR *device_name, BOOL overlap)
         wait.adapter = open.adapter;
         wait.device = 0;
         wait.source = open.source;
-        if (overlap) concurrent_waits(wait_display, &wait);
+        if (terminate) terminate_waiter(wait_display, &wait);
+        else if (overlap) concurrent_waits(wait_display, &wait);
         else
         {
             status = wait_display(&wait);
@@ -301,7 +360,7 @@ static void vblank(BOOL overlap)
     hr = IDXGIOutput_GetDesc(output, &desc);
     check("DXGI output on desktop", SUCCEEDED(hr) && desc.AttachedToDesktop);
     if (SUCCEEDED(hr) && desc.AttachedToDesktop) video_source(desc.DeviceName, overlap);
-    if (overlap)
+    if (overlap || terminate)
     {
         IDXGIOutput_Release(output);
         return;
@@ -365,6 +424,7 @@ int main(int argc, char **argv)
     if (argc < 2) return 2;
     baseline = !strcmp(argv[1], "baseline");
     native = !strcmp(argv[1], "windows");
+    terminate = !strcmp(argv[1], "terminate");
     printf("runtime: %s\n", argv[1]);
     if (!LoadLibraryW(L"riched20.dll") || !LoadLibraryW(L"msftedit.dll")) return 2;
     root = CreateWindowW(L"Static", L"", WS_POPUP | WS_VISIBLE, 50, 50, 440, 212, NULL, NULL, NULL, NULL);
@@ -374,7 +434,7 @@ int main(int argc, char **argv)
         puts("Expected Wine display driver is not loaded");
         return 2;
     }
-    if (!strcmp(argv[1], "overlap")) vblank(TRUE);
+    if (terminate || !strcmp(argv[1], "overlap")) vblank(!terminate);
     else
     {
         edits(root);
