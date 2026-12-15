@@ -27,6 +27,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -57,6 +58,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(vblank);
 #define X(f) static typeof(f) *p##f;
 XCB_FUNCS
 #undef X
+static typeof(xcb_randr_select_input) *pxcb_randr_select_input;
 #endif
 
 /* Keep completion events separate from both the thread's input queue and
@@ -127,7 +129,7 @@ static void init_present(void)
 {
     int opcode, event, error;
 #ifdef SONAME_LIBXCB_PRESENT
-    void *handle;
+    void *handle, *randr;
 #endif
 
     /* An unmapped window in Xwayland has no compositor presentation clock.
@@ -150,6 +152,12 @@ static void init_present(void)
 #define X(f) if (!(p##f = dlsym( handle, #f ))) goto failed;
     XCB_FUNCS
 #undef X
+    if (!(randr = dlopen( SONAME_LIBXCB_RANDR, RTLD_NOW ))) goto failed;
+    if (!(pxcb_randr_select_input = dlsym( randr, "xcb_randr_select_input" )))
+    {
+        dlclose( randr );
+        goto failed;
+    }
     present_opcode = opcode;
     available = TRUE;
     return;
@@ -160,20 +168,38 @@ failed:
 }
 
 #ifdef SONAME_LIBXCB_PRESENT
-static BOOL create_window( struct present_wait *wait )
+static BOOL open_connection( struct present_wait *wait )
 {
     xcb_present_query_version_reply_t *reply;
     xcb_connection_t *conn = wait->connection;
+    xcb_generic_event_t *event;
+
+    if (conn)
+    {
+        if (!(event = pxcb_poll_for_event( conn ))) return !pxcb_connection_has_error( conn );
+        /* Don't carry old errors or RandR events into the new snapshot. */
+        free( event );
+        pxcb_disconnect( conn );
+        wait->window = 0;
+    }
+
+    wait->connection = conn = pxcb_connect( DisplayString( gdi_display ), NULL );
+    if (pxcb_connection_has_error( conn )) return FALSE;
+    /* Subscribe before the round trip, so a change between reading the
+     * geometry and receiving the MSC cannot go unnoticed. */
+    pxcb_randr_select_input( conn, root_window, XCB_RANDR_NOTIFY_MASK_CRTC_CHANGE |
+                             XCB_RANDR_NOTIFY_MASK_OUTPUT_CHANGE | XCB_RANDR_NOTIFY_MASK_RESOURCE_CHANGE );
+    if (!(reply = pxcb_present_query_version_reply( conn, pxcb_present_query_version( conn, 1, 0 ), NULL )))
+        return FALSE;
+    free( reply );
+    return TRUE;
+}
+
+static void create_window( struct present_wait *wait )
+{
+    xcb_connection_t *conn = wait->connection;
     POINT point = wait->target.point;
 
-    if (!conn)
-    {
-        wait->connection = conn = pxcb_connect( DisplayString( gdi_display ), NULL );
-        if (pxcb_connection_has_error( conn )) return FALSE;
-        if (!(reply = pxcb_present_query_version_reply( conn, pxcb_present_query_version( conn, 1, 0 ), NULL )))
-            return FALSE;
-        free( reply );
-    }
     /* NotifyMSC can keep the previous CRTC if we just move the drawable. */
     if (wait->window) pxcb_destroy_window( conn, wait->window );
     wait->window = pxcb_generate_id( conn );
@@ -182,7 +208,6 @@ static BOOL create_window( struct present_wait *wait )
                         0, XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, NULL );
     pxcb_present_select_input( conn, wait->event, wait->window, XCB_PRESENT_EVENT_MASK_COMPLETE_NOTIFY );
     wait->msc = 0;
-    return TRUE;
 }
 
 static BOOL wait_for_msc( struct present_wait *wait )
@@ -207,7 +232,9 @@ static BOOL wait_for_msc( struct present_wait *wait )
     {
         if ((event = (void *)pxcb_poll_for_event( conn )))
         {
-            if (!event->response_type) /* error from an unchecked request */
+            /* Reject unchecked request errors and geometry changes, even
+             * before the desktop has processed its own RandR events. */
+            if (!event->response_type || event->response_type == xrandr14_event_base + XCB_RANDR_NOTIFY)
             {
                 free( event );
                 return FALSE;
@@ -255,12 +282,16 @@ static void *setup_output( void *arg )
     BOOL abandoned;
 
     if (!initialized) init_present();
+#ifdef SONAME_LIBXCB_PRESENT
+    if (available && !use_drm && !open_connection( wait )) status = STATUS_DEVICE_NOT_READY;
+    else
+#endif
     if (available && xrandr_get_vblank_target( wait->output, use_drm, &wait->target ))
     {
-        status = STATUS_SUCCESS;
 #ifdef SONAME_LIBXCB_PRESENT
-        if (!use_drm && !create_window( wait )) status = STATUS_DEVICE_NOT_READY;
+        if (!use_drm) create_window( wait );
 #endif
+        status = STATUS_SUCCESS;
     }
 
     pthread_mutex_lock( &setup_mutex );
@@ -278,6 +309,7 @@ static NTSTATUS prepare_output( struct present_wait *wait, XID output, UINT64 se
 {
     NTSTATUS status = STATUS_PENDING;
     struct timespec timeout;
+    sigset_t set, old_set;
     pthread_t thread;
 
     clock_gettime( setup_clock, &timeout );
@@ -285,6 +317,13 @@ static NTSTATUS prepare_output( struct present_wait *wait, XID output, UINT64 se
     timeout.tv_sec += timeout.tv_nsec / 1000000000;
     timeout.tv_nsec %= 1000000000;
 
+    /* The worker has no Wine signal stack. Also defer thread termination
+     * while holding the mutex which the TLS destructor needs. */
+    sigemptyset( &set );
+    sigaddset( &set, SIGINT );
+    sigaddset( &set, SIGQUIT );
+    sigaddset( &set, SIGUSR1 );
+    pthread_sigmask( SIG_BLOCK, &set, &old_set );
     pthread_mutex_lock( &setup_mutex );
     for (;;)
     {
@@ -317,6 +356,7 @@ static NTSTATUS prepare_output( struct present_wait *wait, XID output, UINT64 se
         if (pthread_cond_timedwait( &setup_cond, &setup_mutex, &timeout )) break;
     }
     pthread_mutex_unlock( &setup_mutex );
+    pthread_sigmask( SIG_SETMASK, &old_set, NULL );
     return status;
 }
 
@@ -329,7 +369,7 @@ NTSTATUS X11DRV_WaitForVerticalBlank( const char *name, const DEVMODEW *mode, UI
     char *end;
     XID output = strtoul( name, &end, 16 );
 
-    if (!output || *end) return STATUS_NOT_SUPPORTED;
+    if (!xrandr14_event_base || !output || *end) return STATUS_NOT_SUPPORTED;
     pthread_once( &once, init_key );
     if (!have_key) return STATUS_NO_MEMORY;
     if (!(wait = pthread_getspecific( present_key )))

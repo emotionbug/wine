@@ -865,6 +865,7 @@ void X11DRV_Settings_Init(void);
 
 void X11DRV_XF86VM_Init(void);
 void X11DRV_XRandR_Init(void);
+extern int xrandr14_event_base;
 struct x11drv_vblank_target
 {
     POINT point;
