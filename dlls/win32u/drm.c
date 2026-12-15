@@ -33,6 +33,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
+#ifdef MAJOR_IN_SYSMACROS
+# include <sys/sysmacros.h>
+#endif
 #include <unistd.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
@@ -47,8 +51,6 @@ WINE_DEFAULT_DEBUG_CHANNEL(vblank);
 
 #define DRM_FUNCS \
     X(drmCrtcQueueSequence) \
-    X(drmFreeDevices) \
-    X(drmGetDevices2) \
     X(drmIsMaster) \
     X(drmModeFreeResources) \
     X(drmModeGetConnectorTypeName) \
@@ -235,17 +237,19 @@ static ssize_t read_connector_attr( int dir, const char *connector, const char *
 
 /* A primary node may belong to another seat. Only skip it if sysfs rules
  * out every connector; never use sysfs to select a CRTC. */
-static BOOL exclude_card( struct drm_wait *wait, const char *node, const unsigned char *edid )
+static BOOL exclude_card( struct drm_wait *wait, unsigned int index, const unsigned char *edid )
 {
-    const char *card = strrchr( node, '/' ) + 1;
-    size_t len = strlen( card );
     BOOL found = FALSE, ret = FALSE;
     char path[64], status[16];
     struct dirent *entry;
+    const char *card;
+    size_t len;
     ssize_t size;
     DIR *dir;
 
-    if (snprintf( path, sizeof(path), "/sys/class/drm/%s", card ) >= sizeof(path)) return FALSE;
+    snprintf( path, sizeof(path), "/sys/class/drm/card%u", index );
+    card = strrchr( path, '/' ) + 1;
+    len = strlen( card );
     if (!(dir = opendir( path ))) return FALSE;
     for (;;)
     {
@@ -263,7 +267,9 @@ static BOOL exclude_card( struct drm_wait *wait, const char *node, const unsigne
         if (size == 13 && !memcmp( status, "disconnected\n", 13 )) continue;
         if (!wait->edid_len || size != 10 || memcmp( status, "connected\n", 10 )) break;
         size = read_connector_attr( dirfd( dir ), entry->d_name, "edid", wait->edid, wait->edid_len );
-        if (size != wait->edid_len || !memcmp( wait->edid, edid, wait->edid_len )) break;
+        /* The other display may have fewer extension blocks. A difference
+         * in the blocks we could read is enough to rule it out. */
+        if (size <= 0 || size % 128 || !memcmp( wait->edid, edid, size )) break;
     }
     closedir( dir );
     return ret;
@@ -271,24 +277,36 @@ static BOOL exclude_card( struct drm_wait *wait, const char *node, const unsigne
 
 static BOOL find_output( struct drm_wait *wait, const DEVMODEW *mode, const unsigned char *edid )
 {
-    drmDevicePtr devices[64];
+    struct dirent *entry;
     drmModeResPtr res;
-    int count, i, j, fd;
-    BOOL ok;
+    struct stat st;
+    BOOL ok = TRUE;
+    DIR *dir;
+    int i, fd;
 
-    if ((count = pdrmGetDevices2( 0, devices, ARRAY_SIZE(devices) )) <= 0) return FALSE;
-    /* An incomplete enumeration cannot establish a unique match. */
-    ok = count < ARRAY_SIZE(devices);
-    for (i = 0; ok && i < count; i++)
+    /* drmGetDevices2() silently skips nodes if it can't read their bus
+     * information from sysfs. We must account for every visible primary. */
+    if (!(dir = opendir( DRM_DIR_NAME ))) return FALSE;
+    while (ok)
     {
-        const char *node;
-
-        if (!(devices[i]->available_nodes & (1 << DRM_NODE_PRIMARY))) continue;
-        node = devices[i]->nodes[DRM_NODE_PRIMARY];
-        fd = open( node, O_RDONLY | O_CLOEXEC | O_NONBLOCK );
+        errno = 0;
+        if (!(entry = readdir( dir )))
+        {
+            ok = !errno;
+            break;
+        }
+        if (strncmp( entry->d_name, "card", 4 ) || !entry->d_name[4] ||
+            entry->d_name[4 + strspn( entry->d_name + 4, "0123456789" )]) continue;
+        if (fstatat( dirfd( dir ), entry->d_name, &st, 0 ))
+        {
+            ok = FALSE;
+            break;
+        }
+        if (!S_ISCHR( st.st_mode ) || major( st.st_rdev ) != 226 /* DRM_MAJOR */) continue;
+        fd = openat( dirfd( dir ), entry->d_name, O_RDONLY | O_CLOEXEC | O_NONBLOCK );
         if (fd == -1)
         {
-            ok = (errno == EACCES || errno == EPERM) && exclude_card( wait, node, edid );
+            ok = (errno == EACCES || errno == EPERM) && exclude_card( wait, minor( st.st_rdev ), edid );
             continue;
         }
         /* Opening an unowned card can grant master. Never keep such an fd. */
@@ -296,15 +314,15 @@ static BOOL find_output( struct drm_wait *wait, const DEVMODEW *mode, const unsi
         {
             if ((res = pdrmModeGetResources( fd )))
             {
-                for (j = 0; ok && j < res->count_connectors; j++)
-                    ok = check_connector( wait, fd, res->connectors[j], mode, edid );
+                for (i = 0; ok && i < res->count_connectors; i++)
+                    ok = check_connector( wait, fd, res->connectors[i], mode, edid );
                 pdrmModeFreeResources( res );
             }
             else ok = errno == EOPNOTSUPP;
         }
         if (wait->fd != fd) close( fd );
     }
-    pdrmFreeDevices( devices, count );
+    closedir( dir );
     return ok && wait->fd != -1;
 }
 
@@ -377,6 +395,7 @@ NTSTATUS wait_for_drm_vblank( const char *connector, const unsigned char *edid, 
         struct drm_wait *new_wait;
 
         if (!(new_wait = calloc( 1, sizeof(*wait) + edid_len ))) return STATUS_DEVICE_NOT_READY;
+        new_wait->fd = -1;
         if (pthread_setspecific( wait_key, new_wait ))
         {
             free( new_wait );
@@ -384,7 +403,6 @@ NTSTATUS wait_for_drm_vblank( const char *connector, const unsigned char *edid, 
         }
         if (wait) destroy_wait( wait );
         wait = new_wait;
-        wait->fd = -1;
         wait->serial = serial;
         strcpy( wait->name, connector );
         wait->edid_len = edid_len;
