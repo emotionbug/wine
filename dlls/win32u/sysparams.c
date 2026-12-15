@@ -1859,6 +1859,37 @@ static void add_gpu( const char *name, const struct pci_id *pci_id, const GUID *
     if (opengl_gpu) free_gpu_info( opengl_gpu );
 }
 
+/* GDI display indices follow the primary display, but a VidPN source can
+ * still be owned by a device while the display layout is being rebuilt.
+ * Reserve its adapter-local slot for the lifetime of the volatile links. */
+static BOOL init_vidpn_source( struct source *source )
+{
+    static const WCHAR vidpn_idW[] = {'V','i','d','P','n','S','o','u','r','c','e','I','d',0};
+    char buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(UINT)], path[MAX_PATH];
+    KEY_VALUE_PARTIAL_INFORMATION *value = (void *)buf;
+    struct gpu *gpu = source->gpu;
+    HKEY key;
+
+    if (!(source->key = reg_create_ascii_key( NULL, source->path, REG_OPTION_VOLATILE, NULL ))) return FALSE;
+    if (query_reg_value( source->key, vidpn_idW, value, sizeof(buf) ) == sizeof(UINT) && value->Type == REG_DWORD)
+        source->vidpn_id = *(const UINT *)value->Data;
+    else
+    {
+        /* A previously seen output may be detached or enumerated later. */
+        for (source->vidpn_id = gpu->source_count; ; ++source->vidpn_id)
+        {
+            snprintf( path, sizeof(path), "System\\CurrentControlSet\\Control\\Video\\%s\\%04x",
+                      gpu->guid, source->vidpn_id );
+            if (!(key = reg_open_ascii_key( config_key, path ))) break;
+            NtClose( key );
+        }
+        if (!set_reg_value( source->key, vidpn_idW, REG_DWORD, &source->vidpn_id, sizeof(source->vidpn_id) ))
+            return FALSE;
+    }
+    gpu->source_count = max( gpu->source_count, source->vidpn_id + 1 );
+    return TRUE;
+}
+
 static BOOL write_source_to_registry( struct source *source )
 {
     struct gpu *gpu = source->gpu;
@@ -1867,9 +1898,8 @@ static BOOL write_source_to_registry( struct source *source )
     WCHAR bufferW[MAX_PATH];
     HKEY hkey;
 
-    source->vidpn_id = gpu->source_count;
+    if (!init_vidpn_source( source )) return FALSE;
     snprintf( buffer, sizeof(buffer), "%s\\Video\\%s\\%04x", control_keyA, gpu->guid, source->vidpn_id );
-    len = asciiz_to_unicode( bufferW, buffer ) - sizeof(WCHAR);
 
     hkey = reg_create_ascii_key( NULL, buffer, REG_OPTION_VOLATILE | REG_OPTION_CREATE_LINK, NULL );
     if (!hkey) hkey = reg_create_ascii_key( NULL, buffer, REG_OPTION_VOLATILE | REG_OPTION_OPEN_LINK, NULL );
@@ -1885,7 +1915,6 @@ static BOOL write_source_to_registry( struct source *source )
     NtClose( hkey );
 
     /* Following information is Wine specific, it doesn't really exist on Windows. */
-    source->key = reg_create_ascii_key( NULL, source->path, REG_OPTION_VOLATILE, NULL );
     set_reg_ascii_value( source->key, "GPUID", gpu->path );
     set_reg_ascii_value( source->key, "DriverName", source->driver_name );
     set_reg_value( source->key, state_flagsW, REG_DWORD, &source->state_flags,
@@ -1946,7 +1975,6 @@ static void add_source( const char *name, UINT state_flags, UINT dpi, void *para
         list_add_tail( &sources, &source->entry );
         TRACE( "created source %p for gpu %p\n", source, gpu );
         ctx->is_primary = is_primary;
-        gpu->source_count++;
         ctx->source_count++;
     }
 }
@@ -2690,7 +2718,7 @@ static BOOL update_display_cache_from_registry( UINT64 serial )
             break;
         }
 
-        source->gpu->source_count++;
+        source->gpu->source_count = max( source->gpu->source_count, source->vidpn_id + 1 );
         list_add_tail( &sources, &source->entry );
         if (!(hkey = reg_open_ascii_key( config_key, source->path ))) continue;
 
@@ -2842,7 +2870,6 @@ static BOOL add_virtual_source( struct device_manager_ctx *ctx )
     }
 
     list_add_tail( &sources, &source->entry );
-    gpu->source_count++;
     ctx->source_count++;
 
     if (!get_default_desktop_size( &initial.dmPelsWidth, &initial.dmPelsHeight ))
