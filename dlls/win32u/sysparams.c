@@ -2919,6 +2919,18 @@ static void commit_display_devices( struct device_manager_ctx *ctx )
     struct gpu_info *gpu, *next;
     struct source *source;
 
+    /* Source keys survive topology changes. Terminate each monitor list
+     * before a stale clone path can resolve to another source's monitor. */
+    LIST_FOR_EACH_ENTRY( source, &sources, struct source, entry )
+    {
+        WCHAR nameW[32];
+        char name[32];
+
+        snprintf( name, sizeof(name), "MonitorID%u", source->monitor_count );
+        asciiz_to_unicode( nameW, name );
+        reg_delete_value( source->key, nameW );
+    }
+
     LIST_FOR_EACH_ENTRY_SAFE( gpu, next, &ctx->vulkan_gpus, struct gpu_info, entry )
     {
         TRACE( "adding vulkan-only gpu uuid %s, name %s\n", debugstr_guid(&gpu->uuid), debugstr_a(gpu->name));
