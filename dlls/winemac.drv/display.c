@@ -915,20 +915,59 @@ struct display_link
     struct list entry;
     CGDirectDisplayID display;
     CVDisplayLinkRef link;
-    pthread_cond_t cond;
+    struct list waiters;
     uint64_t host_time;
-    unsigned int waiters;
     bool idle, retired;
     NTSTATUS status;
 };
 
+struct display_waiter
+{
+    struct list entry;
+    dispatch_group_t group;
+    uint64_t start;
+    bool pending;
+};
+
 static struct list display_links = LIST_INIT(display_links);
 static pthread_mutex_t display_links_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_key_t waiter_key;
+static bool have_waiter_key;
+
+static void wake_display_waiter(struct display_waiter *waiter)
+{
+    if (!waiter->pending) return;
+    waiter->pending = false;
+    dispatch_group_leave(waiter->group);
+}
+
+/* TerminateThread can exit a pthread in the middle of a wait. Give each
+ * thread its own reusable group so it can leave without orphaning a waiter
+ * on the shared display link or consuming another thread's wakeup. */
+static void destroy_display_waiter(void *arg)
+{
+    struct display_waiter *waiter = arg;
+
+    pthread_mutex_lock(&display_links_mutex);
+    list_remove(&waiter->entry);
+    wake_display_waiter(waiter);
+    pthread_mutex_unlock(&display_links_mutex);
+    dispatch_release(waiter->group);
+    free(waiter);
+}
+
+static void init_waiter_key(void)
+{
+    have_waiter_key = !pthread_key_create(&waiter_key, destroy_display_waiter);
+}
 
 static void invalidate_display_link(struct display_link *clock, NTSTATUS status)
 {
+    struct display_waiter *waiter;
+
     clock->status = status;
-    pthread_cond_broadcast(&clock->cond);
+    LIST_FOR_EACH_ENTRY(waiter, &clock->waiters, struct display_waiter, entry)
+        wake_display_waiter(waiter);
 }
 
 void macdrv_invalidate_display_links(CGDirectDisplayID display)
@@ -946,6 +985,7 @@ static CVReturn display_link_callback(CVDisplayLinkRef link, const CVTimeStamp *
                                       CVOptionFlags flags, CVOptionFlags *out_flags, void *context)
 {
     struct display_link *clock;
+    struct display_waiter *waiter;
 
     if (!(now->flags & kCVTimeStampHostTimeValid)) return kCVReturnSuccess;
 
@@ -954,7 +994,8 @@ static CVReturn display_link_callback(CVDisplayLinkRef link, const CVTimeStamp *
     {
         if (clock->link != link) continue;
         clock->host_time = now->hostTime;
-        if (clock->waiters) pthread_cond_broadcast(&clock->cond);
+        LIST_FOR_EACH_ENTRY(waiter, &clock->waiters, struct display_waiter, entry)
+            if (clock->host_time > waiter->start) wake_display_waiter(waiter);
         break;
     }
     pthread_mutex_unlock(&display_links_mutex);
@@ -969,9 +1010,9 @@ static void check_display_link(void *arg)
     struct display_link *clock = arg;
 
     pthread_mutex_lock(&display_links_mutex);
-    if (clock->waiters || (!clock->idle && !clock->status && !clock->retired))
+    if (!list_empty(&clock->waiters) || (!clock->idle && !clock->status && !clock->retired))
     {
-        clock->idle = !clock->waiters;
+        clock->idle = list_empty(&clock->waiters);
         pthread_mutex_unlock(&display_links_mutex);
         dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
                          dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), clock, check_display_link);
@@ -985,7 +1026,6 @@ static void check_display_link(void *arg)
         CVDisplayLinkStop(clock->link);
         CVDisplayLinkRelease(clock->link);
     }
-    pthread_cond_destroy(&clock->cond);
     free(clock);
 }
 
@@ -1022,10 +1062,11 @@ static void start_display_link(void *arg)
  */
 NTSTATUS macdrv_WaitForVerticalBlank(const char *name, const DEVMODEW *mode, UINT64 serial)
 {
-    uint64_t start = CVGetCurrentHostTime();
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    uint64_t start = CVGetCurrentHostTime(), host_time;
+    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC);
+    struct display_waiter *waiter;
     struct display_link *clock;
-    LARGE_INTEGER now, freq;
-    LONGLONG deadline, remaining;
     unsigned long display;
     NTSTATUS status;
     char *end;
@@ -1033,46 +1074,59 @@ NTSTATUS macdrv_WaitForVerticalBlank(const char *name, const DEVMODEW *mode, UIN
     display = strtoul(name, &end, 16);
     if (!display || display > UINT32_MAX || *end) return STATUS_NOT_SUPPORTED;
 
-    NtQueryPerformanceCounter(&now, &freq);
-    deadline = now.QuadPart + freq.QuadPart;
+    pthread_once(&once, init_waiter_key);
+    if (!have_waiter_key) return STATUS_NO_MEMORY;
+    if (!(waiter = pthread_getspecific(waiter_key)))
+    {
+        if (!(waiter = calloc(1, sizeof(*waiter)))) return STATUS_NO_MEMORY;
+        list_init(&waiter->entry);
+        if (!(waiter->group = dispatch_group_create()) || pthread_setspecific(waiter_key, waiter))
+        {
+            if (waiter->group) dispatch_release(waiter->group);
+            free(waiter);
+            return STATUS_NO_MEMORY;
+        }
+    }
 
     pthread_mutex_lock(&display_links_mutex);
     LIST_FOR_EACH_ENTRY(clock, &display_links, struct display_link, entry)
         if (clock->display == display && !clock->status && !clock->retired) goto found;
 
-    if (!(clock = calloc(1, sizeof(*clock))) || pthread_cond_init(&clock->cond, NULL))
+    if (!(clock = calloc(1, sizeof(*clock))))
     {
-        free(clock);
         pthread_mutex_unlock(&display_links_mutex);
-        return STATUS_DEVICE_NOT_READY;
+        return STATUS_NO_MEMORY;
     }
     clock->display = display;
+    list_init(&clock->waiters);
     list_add_head(&display_links, &clock->entry);
     dispatch_async_f(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), clock, start_display_link);
 
 found:
-    clock->waiters++;
+    list_add_head(&clock->waiters, &waiter->entry);
     clock->idle = false;
     /* Check the callback's sample time, not the predicted output time. A
      * callback already in flight at entry must not satisfy this wait. */
-    while (!clock->status && clock->host_time <= start)
+    waiter->start = start;
+    if (clock->host_time <= start)
     {
-        struct timespec timeout;
+        bool timed_out;
 
-        NtQueryPerformanceCounter(&now, NULL);
-        if ((remaining = deadline - now.QuadPart) > 0)
+        waiter->pending = true;
+        dispatch_group_enter(waiter->group);
+        pthread_mutex_unlock(&display_links_mutex);
+        timed_out = dispatch_group_wait(waiter->group, deadline);
+        pthread_mutex_lock(&display_links_mutex);
+        if (timed_out)
         {
-            timeout.tv_sec = remaining / freq.QuadPart;
-            timeout.tv_nsec = remaining % freq.QuadPart * NSEC_PER_SEC / freq.QuadPart;
-            if (!pthread_cond_timedwait_relative_np(&clock->cond, &display_links_mutex, &timeout)) continue;
+            /* Retire a stalled link for new callers, but let existing waiters
+             * reach their own deadlines. Don't queue duplicate starts while
+             * Core Video is still creating the link. */
+            if (clock->link && waiter->pending) clock->retired = true;
+            wake_display_waiter(waiter);
+            status = clock->status ? clock->status : STATUS_DEVICE_NOT_READY;
+            goto done;
         }
-
-        /* Retire a stalled link for new callers, but let existing waiters
-         * reach their own deadlines. Don't queue duplicate starts while
-         * Core Video is still creating the link. */
-        if (clock->link) clock->retired = true;
-        status = clock->status ? clock->status : STATUS_DEVICE_NOT_READY;
-        goto done;
     }
     if (!clock->status)
     {
@@ -1085,10 +1139,12 @@ found:
         if (!ready) invalidate_display_link(clock, STATUS_DEVICE_NOT_READY);
     }
     status = clock->status;
-    if (!status) TRACE_(vblank)("Display %lx reached host time %s.\n", display, wine_dbgstr_longlong(clock->host_time));
 done:
-    clock->waiters--;
+    host_time = clock->host_time;
+    list_remove(&waiter->entry);
+    list_init(&waiter->entry);
     pthread_mutex_unlock(&display_links_mutex);
+    if (!status) TRACE_(vblank)("Display %lx reached host time %s.\n", display, wine_dbgstr_longlong(host_time));
     return status;
 }
 
