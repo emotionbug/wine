@@ -24,6 +24,10 @@ if [[ $(uname -m) == arm64 ]]; then
 else
     options+=(--enable-archs=x86_64)
     targets=(all)
+    if [[ $driver == winemac.drv && $SOURCE == candidate ]]; then
+        "$CC" -Wall -Werror -Wno-deprecated-declarations -dynamiclib -framework CoreVideo \
+            ../wine/.github/ci/probe.c -o gate.dylib
+    fi
 fi
 
 ../wine/configure "${options[@]}" > configure.log 2>&1 || { tail -80 configure.log; exit 1; }
@@ -82,8 +86,6 @@ if [[ $SOURCE == candidate ]]; then
     [[ $count -ge 6 ]]
     if [[ $driver == winemac.drv ]]; then
         # Use a fresh process so the ordinary sequential callback checks are unchanged.
-        "$CC" -Wall -Werror -Wno-deprecated-declarations -dynamiclib -framework CoreVideo \
-            ../wine/.github/ci/probe.c -o gate.dylib
         VBLANK_RELEASE="$PWD/vblank-release" DYLD_INSERT_LIBRARIES="$PWD/gate.dylib" \
             WINEDEBUG=err+all,trace+vblank ./wine ../probe.exe overlap "$driver" 2>&1 | tee overlap.log
         [[ $(grep -c 'winemac display link registration' overlap.log) == 1 ]]

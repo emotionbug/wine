@@ -4,7 +4,6 @@
  * wait returns, then forward real Core Video callbacks unmodified. */
 #include <CoreVideo/CoreVideo.h>
 #include <dlfcn.h>
-#include <mach-o/dyld-interposing.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,7 +38,13 @@ static CVReturn set_callback(CVDisplayLinkRef link, CVDisplayLinkOutputCallback 
     return CVDisplayLinkSetOutputCallback(link, callback, context);
 }
 
-DYLD_INTERPOSE(set_callback, CVDisplayLinkSetOutputCallback);
+/* The public SDK need not ship dyld-interposing.h. Register the pair in
+ * dyld's interpose section, keeping the Core Video signatures checked. */
+__attribute__((used, section("__DATA,__interpose")))
+static const struct
+{
+    __typeof__(&CVDisplayLinkSetOutputCallback) replacement, original;
+} callbacks = {set_callback, CVDisplayLinkSetOutputCallback};
 
 #else
 
